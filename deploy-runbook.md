@@ -2,13 +2,29 @@
 
 対象: Render Web Service（Node、Free プラン）に販売窓口を公開する。
 コードは GitHub 公開リポジトリ `yuito723/jpbiz-x402-shop` にある。
-このリポジトリにデータセット ZIP 本体は含まれない。ZIP は Render の
-Secret File として別途アップロードする（手順 3）。
+
+データセット ZIP の配布方式（2026-11-24 変更）:
+
+- 当初案の Render Secret File は、プレーンテキストのみ・合計 1MB 上限の
+  ため 3.2MB の ZIP を置けず不採用。
+- 現行方式: **ZIP を AES-256-GCM で暗号化し、暗号文（base64 分割）を
+  公開リポジトリの `data/` に同梱**。サーバーは起動時に環境変数
+  `DATASET_KEY` で復号してメモリに保持する。暗号文は公開されても安全。
+- 実運用で使われるデータソースは **暗号化版（`data/` のチャンク +
+  `DATASET_KEY`）**。優先順位は `DATASET_ZIP_PATH`（平文ファイルが
+  実在すれば最優先）→ `DATASET_ENC_PATH` → `data/` チャンクだが、
+  Render 上には平文ファイルも `dataset.zip.enc` も存在しないため、
+  チャンク方式が使われる。`DATASET_ZIP_PATH=/etc/secrets/dataset.zip`
+  が環境変数に残っていても、ファイルが無ければ自動で暗号化版に
+  フォールスルーする。
+- **鍵（`DATASET_KEY`）は Git に絶対に入れない。** ローカルでは
+  `x402-shop-render/.dataset-key.local`（gitignore 済み）に保管し、
+  Render へはダッシュボードで設定する（手順 2）。
 
 前提（完了済み）:
 
 - Render アカウント作成済み（yuito723@muse.ai、Free）
-- ローカル検証 PASS（`npm run test:local`、test/verification.log）
+- ローカル検証 PASS（`npm run test:local` ＋ `node scripts/local-test-enc.mjs`、test/verification.log）
 
 ---
 
@@ -33,32 +49,39 @@ Secret File として別途アップロードする（手順 3）。
 5. Environment Variables:
    - `PAY_TO` = `0x09Ca92BDba3da86B0253840285dbA66dce1A78D7`
    - `FACILITATOR_URL` = `https://facilitator.payai.network`
-   - `DATASET_ZIP_PATH` = `/etc/secrets/dataset.zip`
-6. **Create Web Service**（この時点では ZIP 未投入なので /download の
-   支払い付きリクエストは 503 になるのが正常。先に手順 2・3 を済ませて
-   から動作確認する）
+   - `DATASET_ENC_PATH` = `./dataset.zip.enc`
+   - `DATASET_ENC_B64_DIR` = `./data`
+   - `DATASET_KEY` = 手順 2 で設定する（この時点では未設定でよい）
+   - `DATASET_ZIP_PATH` = `/etc/secrets/dataset.zip`（残してよい。
+     ファイルが実在しないため実運用では使われない）
+6. **Create Web Service**（この時点では `DATASET_KEY` 未設定なので
+   /download の支払い付きリクエストは 503 `dataset_not_configured`
+   になるのが正常。手順 2 を済ませてから動作確認する）
 
    ※ Blueprint（render.yaml）で作る場合は New → **Blueprint** →
-   同リポジトリを指定すると上記設定が自動で入る。その場合も Secret File
-   だけは手順 2 で別途追加する。
+   同リポジトリを指定すると上記設定が自動で入る（`DATASET_KEY` は
+   `sync: false` のため、値だけ手順 2 で別途設定する）。
 
-## 手順 2: データセット ZIP を Secret File としてアップロードする
+## 手順 2: 復号鍵 DATASET_KEY を Render に設定する
 
-ファイル: `jp_business_register_v1_full_10000.zip`（3,212,089 bytes）
-（手元の原本: jp-business-register/full_output/ 配下）
+鍵の原本: ローカル `~/workspace/crypto-side/x402-shop-render/.dataset-key.local`
+（base64、32バイト。gitignore 済みで Git には入っていない）
 
-1. 作成した Web Service の画面 → **Environment** → **Secret Files**
-2. **Add Secret File**
-   - Filename: `dataset.zip`
-   - Contents: ZIP ファイルをアップロード
-3. 保存すると再デプロイが走る。Secret File は `/etc/secrets/dataset.zip`
-   にマウントされ、`DATASET_ZIP_PATH` がそれを指す。
+1. 対象 Web Service の画面 → **Environment** → **Environment Variables**
+2. `DATASET_KEY` を追加（または編集）し、値に `.dataset-key.local` の
+   中身（1行の base64 文字列）を貼る
+3. 保存すると再デプロイが走る。再デプロイ後、サーバーは `data/` の
+   暗号文チャンクを復号して保持し、支払い付き /download が有効になる
 
 注意:
 
-- Secret File は Git に一切残らない。リポジトリに ZIP を push しないこと。
-- ファイル名を変えるとマウントパスが変わる。変えた場合は
-  `DATASET_ZIP_PATH` も合わせて変更する。
+- 鍵をチャット・メール・Git などに貼らないこと。Render ダッシュボード
+  の環境変数欄に直接入力する。
+- 鍵を変える場合は `scripts/encrypt-dataset.mjs` で暗号文を作り直して
+  push し直す必要がある（鍵と暗号文はペア）。
+- 暗号文の作り直し手順: `.dataset-key.local` に新しい鍵を置き、
+  `node scripts/encrypt-dataset.mjs` を実行すると `dataset.zip.enc` と
+  `data/` チャンクが再生成される。
 
 ## 手順 3: デプロイ後の確認
 
@@ -108,9 +131,11 @@ deploy-runbook.md の該当節を参照）。
 
 - `/healthz` が返らない → Render のデプロイログ／サービスログを確認。
 - `/download` 未払いで 402 にならない → 環境変数と最新デプロイを確認。
-- 支払い付きで 503 `dataset_not_configured` → `DATASET_ZIP_PATH` 未設定。
-- 支払い付きで 503 `dataset_unavailable` → Secret File 未アップロード、
-  または Filename が `dataset.zip` でない。
+- 支払い付きで 503 `dataset_not_configured` → データソース未設定
+  （`DATASET_KEY` が Render の環境変数に入っていない）。
+- 支払い付きで 503 `dataset_unavailable` → データの読み込み／復号失敗。
+  `DATASET_KEY` の値が暗号文とペアでない（鍵違い・貼り間違い）可能性が
+  最も高い。`.dataset-key.local` の値と完全一致しているか確認する。
 - 支払い付きで 402 `invalid payment: ...` → ファシリテータ（PayAI）の
   verify 結果。署名・金額・宛先の不一致が主な原因。
 - 502 `facilitator_unreachable` → PayAI 側の一時障害。時間を置いて再試行。

@@ -47,3 +47,29 @@ PASS  no-storage unpaid -> 402 still served
 PASS  no-storage paid -> 503 dataset_not_configured — status=503
 
 ALL CHECKS PASSED
+
+mock facilitator listening on 127.0.0.1:18751
+
+=== Encrypted dataset mode (AES-256-GCM) ===
+
+--- E1: DATASET_ENC_B64_DIR=data/ + correct DATASET_KEY ---
+PASS  E1 GET /healthz -> 200
+PASS  E1 GET / -> 200
+PASS  E1 GET /sample -> 200 with 5 rows
+PASS  E1 GET /download unpaid -> 402 — status=402
+PASS  E1 paid v2 -> 200 — status=200
+PASS  E1 decrypted ZIP bytes identical to original — 3212089 vs 3212089
+
+--- E2: DATASET_ENC_PATH=dataset.zip.enc + correct DATASET_KEY ---
+PASS  E2 paid v2 -> 200 — status=200
+PASS  E2 decrypted ZIP bytes identical to original
+
+--- E3: data/ chunks + WRONG DATASET_KEY ---
+PASS  E3 unpaid -> 402 still served
+PASS  E3 paid with wrong key -> 503 (no delivery) — status=503
+PASS  E3 response is not the ZIP
+
+--- E4: data/ chunks present but DATASET_KEY unset ---
+PASS  E4 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
+
+ALL ENCRYPTED-MODE CHECKS PASSED

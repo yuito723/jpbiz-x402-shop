@@ -2,9 +2,11 @@
 # Setup steps: see deploy-runbook.md in this repository.
 #
 # NOTE: render.yaml covers the service definition only. The dataset ZIP is
-# NOT in this repository — add it in the Render Dashboard as a Secret File
-# named "dataset.zip" (mounted at /etc/secrets/dataset.zip) before the first
-# paid download can succeed. See deploy-runbook.md.
+# distributed ENCRYPTED: its AES-256-GCM ciphertext is committed to this
+# repository as base64 chunks under data/, and the server decrypts it in
+# memory with DATASET_KEY, which must be set in the Render Dashboard
+# (Environment -> Environment Variables). DATASET_KEY is a secret and must
+# NEVER be committed to git. See deploy-runbook.md.
 services:
   - type: web
     name: jpbiz-x402-shop
@@ -22,6 +24,22 @@ services:
       # later, add FACILITATOR_API_KEY in the Dashboard (never in git).
       - key: FACILITATOR_URL
         value: https://facilitator.payai.network
-      # Where the Secret File "dataset.zip" is mounted by Render.
+      # Dataset decryption key (base64, 32 bytes). sync: false = the value
+      # is entered in the Render Dashboard only; it is not stored here.
+      - key: DATASET_KEY
+        sync: false
+      # Encrypted dataset locations (relative to the service root).
+      # Production source: the base64 chunks in ./data (DATASET_ENC_B64_DIR).
+      # ./dataset.zip.enc is not in git; the path is listed so a mounted or
+      # baked-in ciphertext file would take precedence if one ever appears.
+      - key: DATASET_ENC_PATH
+        value: ./dataset.zip.enc
+      - key: DATASET_ENC_B64_DIR
+        value: ./data
+      # Plaintext ZIP path (highest priority when a readable file exists
+      # there). Kept for the Render Secret File option, but note Render
+      # Secret Files are plaintext-only with a 1 MB total cap, so the
+      # 3.2 MB ZIP does NOT fit — in production no file exists at this path
+      # and the server falls through to the encrypted source above.
       - key: DATASET_ZIP_PATH
         value: /etc/secrets/dataset.zip

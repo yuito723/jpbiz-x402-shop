@@ -1,3 +1,7 @@
 node_modules/
 *.zip
 .env
+# Dataset encryption secrets / local ciphertext — NEVER commit these.
+# (The base64 chunks under data/ ARE committed on purpose; the key is not.)
+.dataset-key.local
+dataset.zip.enc

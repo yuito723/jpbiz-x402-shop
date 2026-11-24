@@ -23,13 +23,25 @@
  *   - PayAI facilitator OpenAPI: https://facilitator.payai.network/openapi.json
  *   - PayAI /supported: x402Version 2 "exact" on eip155:8453 is live.
  *
- * The ZIP is NEVER served from a public URL. It is read from the file named
- * by the DATASET_ZIP_PATH environment variable (on Render: a Secret File
- * mounted at /etc/secrets/dataset.zip), only after the facilitator has
- * verified AND settled the payment.
+ * The ZIP is NEVER served from a public URL and is only delivered after the
+ * facilitator has verified AND settled the payment. Dataset sources, in
+ * priority order (first one that loads wins):
+ *   1. DATASET_ZIP_PATH — plaintext ZIP file (local dev / Render Secret File
+ *      at /etc/secrets/dataset.zip; Render Secret Files are plaintext-only
+ *      and capped at 1 MB total, so this does not fit the 3.2 MB ZIP there).
+ *   2. DATASET_ENC_PATH (default ./dataset.zip.enc) — AES-256-GCM encrypted
+ *      ZIP, decrypted in memory with DATASET_KEY.
+ *   3. DATASET_ENC_B64_DIR (default ./data) — the same ciphertext as base64
+ *      text chunks (data/dataset.enc.b64.NNN), committed to the public git
+ *      repository; decrypted in memory with DATASET_KEY. This is the source
+ *      used in production on Render: the ciphertext is public, the key is
+ *      only in the Render Dashboard environment.
+ * DATASET_KEY is base64 of 32 random bytes and must NEVER be committed.
  */
 
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
+import path from "node:path";
+import { createDecipheriv, scryptSync } from "node:crypto";
 import sampleData from "./sample.js";
 
 // ---------------------------------------------------------------------------
@@ -282,22 +294,84 @@ function openApiDoc(request, cfg) {
 }
 
 // ---------------------------------------------------------------------------
-// Dataset storage (local file via DATASET_ZIP_PATH) — never a public URL
+// Dataset storage — never a public URL. Sources in priority order:
+//   1. DATASET_ZIP_PATH                    plaintext ZIP file
+//   2. DATASET_ENC_PATH (./dataset.zip.enc) AES-256-GCM ciphertext file
+//   3. DATASET_ENC_B64_DIR (./data)         ciphertext as base64 text chunks
+// Sources 2 and 3 need DATASET_KEY (base64, 32 bytes) and are decrypted in
+// memory. A configured-but-unreadable/undecryptable source falls through to
+// the next one; if no source yields the ZIP the result is null (configured)
+// or undefined (nothing configured), and the caller answers 503 either way —
+// an undecryptable dataset is never served.
+//
+// Encrypted format (produced by scripts/encrypt-dataset.mjs):
+//   salt(16) || iv(12) || authTag(16) || ciphertext
+//   AES key = scrypt(DATASET_KEY bytes, salt, 32), AES-256-GCM.
 // ---------------------------------------------------------------------------
 
-let datasetCache = null; // { path, body, size } — the ZIP is immutable per deploy
+let datasetCache = null; // { sourceId, body, size } — immutable per deploy
+
+function decryptDataset(encBuf, keyB64) {
+  const keyBytes = Buffer.from(keyB64, "base64");
+  if (keyBytes.length !== 32) throw new Error("DATASET_KEY must decode to 32 bytes");
+  const salt = encBuf.subarray(0, 16);
+  const iv = encBuf.subarray(16, 28);
+  const authTag = encBuf.subarray(28, 44);
+  const data = encBuf.subarray(44);
+  const aesKey = scryptSync(keyBytes, salt, 32);
+  const decipher = createDecipheriv("aes-256-gcm", aesKey, iv);
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(data), decipher.final()]);
+}
+
+async function readEncryptedParts(dir) {
+  const names = (await readdir(dir))
+    .filter((n) => /^dataset\.enc\.b64\.\d+$/.test(n))
+    .sort();
+  if (names.length === 0) return null;
+  let b64 = "";
+  for (const name of names) {
+    b64 += (await readFile(path.join(dir, name), "utf8")).replace(/\s+/g, "");
+  }
+  return Buffer.from(b64, "base64");
+}
 
 async function loadDataset(env) {
-  const zipPath = env.DATASET_ZIP_PATH;
-  if (!zipPath) return undefined; // not configured at all
-  if (datasetCache && datasetCache.path === zipPath) return datasetCache;
-  try {
-    const buf = await readFile(zipPath);
-    datasetCache = { path: zipPath, body: buf, size: buf.byteLength };
-    return datasetCache;
-  } catch {
-    return null; // configured but unreadable / missing
+  const zipPath = env.DATASET_ZIP_PATH || null;
+  const key = env.DATASET_KEY || null;
+  const encPath = env.DATASET_ENC_PATH || "./dataset.zip.enc";
+  const encDir = env.DATASET_ENC_B64_DIR || "./data";
+  const sourceId = [zipPath, key ? "key" : "nokey", encPath, encDir].join("|");
+  if (datasetCache && datasetCache.sourceId === sourceId) return datasetCache;
+
+  const configured = Boolean(zipPath || key);
+  const attempts = [];
+
+  if (zipPath) {
+    attempts.push(async () => readFile(path.resolve(zipPath)));
   }
+  if (key) {
+    attempts.push(async () => {
+      const enc = await readFile(path.resolve(encPath));
+      return decryptDataset(enc, key);
+    });
+    attempts.push(async () => {
+      const enc = await readEncryptedParts(path.resolve(encDir));
+      if (!enc) throw new Error("no encrypted parts found");
+      return decryptDataset(enc, key);
+    });
+  }
+
+  for (const attempt of attempts) {
+    try {
+      const buf = await attempt();
+      datasetCache = { sourceId, body: buf, size: buf.byteLength };
+      return datasetCache;
+    } catch {
+      /* fall through to the next source */
+    }
+  }
+  return configured ? null : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -389,13 +463,13 @@ async function handleDownload(request, env, cfg) {
   const stored = await loadDataset(env);
   if (stored === undefined) {
     return jsonResponse(
-      { error: "dataset_not_configured", message: "DATASET_ZIP_PATH is not configured on this deployment." },
+      { error: "dataset_not_configured", message: "No dataset source is configured on this deployment (set DATASET_ZIP_PATH, or DATASET_KEY for the encrypted dataset)." },
       503
     );
   }
   if (stored === null) {
     return jsonResponse(
-      { error: "dataset_unavailable", message: "The file named by DATASET_ZIP_PATH could not be read." },
+      { error: "dataset_unavailable", message: "The dataset could not be loaded (file unreadable, or decryption failed — check DATASET_KEY)." },
       503
     );
   }

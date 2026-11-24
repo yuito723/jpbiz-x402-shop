@@ -11,8 +11,13 @@
  *   PAY_TO            USDC recipient on Base (default in app.js if unset)
  *   FACILITATOR_URL   x402 facilitator base URL (default: PayAI)
  *   FACILITATOR_API_KEY  optional facilitator bearer key
- *   DATASET_ZIP_PATH  path to the dataset ZIP (Render Secret File:
- *                     /etc/secrets/dataset.zip)
+ *   DATASET_ZIP_PATH  path to a plaintext dataset ZIP (optional; Render
+ *                     Secret File: /etc/secrets/dataset.zip)
+ *   DATASET_KEY       base64 of 32 random bytes; decrypts the encrypted
+ *                     dataset (Dashboard only — never commit this)
+ *   DATASET_ENC_PATH  encrypted ZIP file (default ./dataset.zip.enc)
+ *   DATASET_ENC_B64_DIR  dir with dataset.enc.b64.NNN chunks committed in
+ *                     the repo (default ./data; production source on Render)
  */
 import { createServer } from "node:http";
 import app from "./src/app.js";
@@ -22,6 +27,9 @@ const env = {
   FACILITATOR_URL: process.env.FACILITATOR_URL,
   FACILITATOR_API_KEY: process.env.FACILITATOR_API_KEY,
   DATASET_ZIP_PATH: process.env.DATASET_ZIP_PATH,
+  DATASET_KEY: process.env.DATASET_KEY,
+  DATASET_ENC_PATH: process.env.DATASET_ENC_PATH,
+  DATASET_ENC_B64_DIR: process.env.DATASET_ENC_B64_DIR,
 };
 
 const port = Number(process.env.PORT) || 10000;
@@ -64,5 +72,10 @@ const server = createServer(async (req, res) => {
 
 server.listen(port, "0.0.0.0", () => {
   console.log(`jpbiz-x402-shop listening on :${port}`);
-  console.log(`dataset zip: ${env.DATASET_ZIP_PATH || "(DATASET_ZIP_PATH not set)"}`);
+  console.log(
+    `dataset source: ${
+      env.DATASET_ZIP_PATH ||
+      (env.DATASET_KEY ? "encrypted (DATASET_ENC_PATH / DATASET_ENC_B64_DIR)" : "(not configured)")
+    }`
+  );
 });

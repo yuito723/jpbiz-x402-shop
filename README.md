@@ -9,10 +9,12 @@ and settlement are delegated to the [PayAI facilitator](https://facilitator.paya
 funds settle directly to the seller wallet — this service never custodies money
 and never sees a private key.
 
-> The dataset ZIP itself is **not** in this repository. On Render it is
-> mounted as a Secret File (`/etc/secrets/dataset.zip`) and is only read
-> after a payment has been verified **and** settled. Setup: see
-> [deploy-runbook.md](deploy-runbook.md).
+> The dataset ZIP itself is **not** in this repository in plaintext. It is
+> distributed **encrypted**: the AES-256-GCM ciphertext ships as base64
+> chunks under [`data/`](data/), and the server decrypts it in memory with
+> `DATASET_KEY`, which exists only in the Render Dashboard environment —
+> never in git. The file is delivered only after a payment has been
+> verified **and** settled. Setup: see [deploy-runbook.md](deploy-runbook.md).
 
 ## The product
 
@@ -76,18 +78,30 @@ both the `PAYMENT-REQUIRED` header (base64 JSON) and the response body.
 
 Node 20+, no dependencies.
 
+Plaintext ZIP (local dev):
+
 ```sh
 DATASET_ZIP_PATH=/path/to/jp_business_register_v1_full_10000.zip \
 PORT=10000 npm start
 ```
 
+Encrypted dataset (production mode; key from `.dataset-key.local`, which is
+gitignored):
+
+```sh
+DATASET_KEY=$(cat .dataset-key.local) PORT=10000 npm start
+```
+
 Local verification (mock facilitator, no real money):
 
 ```sh
-npm run test:local   # writes test/verification.log
+npm run test:local              # plaintext mode — writes test/verification.log
+node scripts/local-test-enc.mjs # encrypted mode — appends to test/verification.log
 ```
 
 ## Configuration (environment variables)
+
+Dataset sources are tried in this priority order; the first that loads wins:
 
 | variable | required | meaning |
 | --- | --- | --- |
@@ -95,14 +109,34 @@ npm run test:local   # writes test/verification.log
 | `PAY_TO` | no | USDC recipient (default: the seller address above) |
 | `FACILITATOR_URL` | no | Facilitator base URL (default: `https://facilitator.payai.network`) |
 | `FACILITATOR_API_KEY` | no | Optional facilitator bearer key (Dashboard only, never in git) |
-| `DATASET_ZIP_PATH` | yes (for sales) | Path to the dataset ZIP. On Render: `/etc/secrets/dataset.zip` (Secret File) |
+| `DATASET_ZIP_PATH` | no | **Priority 1.** Path to a plaintext dataset ZIP (e.g. a Render Secret File at `/etc/secrets/dataset.zip`). Render Secret Files are plaintext-only with a 1 MB total cap, so the 3.2 MB ZIP does not fit there — unused in production. |
+| `DATASET_KEY` | yes (for sales) | **Secret.** Base64 of 32 random bytes. Set in the Render Dashboard only; never commit. |
+| `DATASET_ENC_PATH` | no | **Priority 2.** Encrypted ZIP file (default `./dataset.zip.enc`; not in git). |
+| `DATASET_ENC_B64_DIR` | no | **Priority 3 — production source.** Directory with `dataset.enc.b64.NNN` chunks (default `./data`). |
+
+## Encrypted dataset format
+
+Produced by `scripts/encrypt-dataset.mjs`. Layout of the ciphertext
+(before base64 chunking):
+
+```
+salt(16 bytes) || iv(12 bytes) || authTag(16 bytes) || ciphertext
+AES key = scrypt(DATASET_KEY bytes, salt, 32)   (N=16384, r=8, p=1)
+Cipher: AES-256-GCM
+```
+
+The chunks under `data/` are safe to publish: without `DATASET_KEY` they
+are indistinguishable from random bytes, and a wrong key fails the GCM
+auth tag, so the server answers 503 instead of delivering anything.
 
 ## Layout
 
 - `server.js` — Node http adapter (standard library only)
-- `src/app.js` — shop logic: catalog, sample, OpenAPI, x402 verify→settle→deliver
+- `src/app.js` — shop logic: catalog, sample, OpenAPI, x402 verify→settle→deliver, dataset load/decrypt
 - `src/sample.js` — the 5 free preview rows (verbatim production data)
-- `scripts/local-test.mjs` — local verification suite
+- `data/dataset.enc.b64.NNN` — the encrypted dataset (base64 chunks, committed)
+- `scripts/encrypt-dataset.mjs` — builds `dataset.zip.enc` + `data/` chunks from the plaintext ZIP and `.dataset-key.local`
+- `scripts/local-test.mjs` / `scripts/local-test-enc.mjs` — local verification suites
 - `render.yaml` — Render Blueprint (Web Service, free plan)
 - `deploy-runbook.md` — deployment procedure
 
