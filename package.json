@@ -1,0 +1,1 @@
+{"description":"Self-hosted x402 sales endpoint for JP Business Register v1 (Node on Render + PayAI facilitator)","engines":{"node":">=20"},"name":"jpbiz-x402-shop","private":true,"scripts":{"start":"node server.js","test:local":"node scripts/local-test.mjs"},"type":"module","version":"1.0.0"}

@@ -1,0 +1,49 @@
+mock facilitator listening on 127.0.0.1:18741
+dataset ZIP: /home/hatch/workspace/crypto-side/jp-business-register/full_output/jp_business_register_v1_full_10000.zip (3212089 bytes)
+
+=== Instance A (dataset ZIP configured) ===
+PASS  GET /healthz -> 200 — status=200
+PASS  GET / -> 200 — status=200
+PASS  GET / product name — JP Business Register — Japanese Customer Support Dialogue Dataset v1
+PASS  GET / price atomic 5000000
+PASS  GET / price network eip155:8453
+PASS  GET / pay_to
+PASS  GET / schema has 10 columns
+PASS  GET /.well-known/x402 -> 200
+PASS  GET /sample -> 200
+PASS  GET /sample has 5 rows
+PASS  GET /sample rows carry full schema
+PASS  GET /openapi.json -> 200 with x-payment-info
+PASS  openapi x-payment-info price
+PASS  GET /download unpaid -> 402 — status=402
+PASS  402 has PAYMENT-REQUIRED header
+PASS  PAYMENT-REQUIRED x402Version === 2
+PASS  accepts.scheme === exact
+PASS  accepts.network === eip155:8453
+PASS  accepts.amount === '5000000' ($5.00)
+PASS  accepts.asset === USDC on Base
+PASS  accepts.payTo === seller address
+PASS  accepts.maxTimeoutSeconds === 300
+PASS  accepts.extra EIP-712 domain
+PASS  resource.url ends /download
+PASS  resource.mimeType application/zip
+PASS  402 body JSON == header JSON
+PASS  HEAD /download unpaid -> 402
+PASS  GET /download paid v2 -> 200 — status=200
+PASS  paid v2 content-type zip
+PASS  paid v2 ZIP size matches — 3212089 vs 3212089
+PASS  paid v2 ZIP bytes identical
+PASS  paid v2 ZIP magic PK
+PASS  PAYMENT-RESPONSE success
+PASS  facilitator called verify then settle — /verify,/settle
+PASS  verify body shape (x402Version/paymentPayload/paymentRequirements)
+PASS  GET /download paid v1 (X-PAYMENT) -> 200 — status=200
+PASS  v1 facilitator requirements use maxAmountRequired + network 'base'
+PASS  GET /download invalid payment -> 402 — status=402
+PASS  GET /download wrong amount -> 402 (no facilitator call)
+
+=== Instance C (DATASET_ZIP_PATH unset) ===
+PASS  no-storage unpaid -> 402 still served
+PASS  no-storage paid -> 503 dataset_not_configured — status=503
+
+ALL CHECKS PASSED

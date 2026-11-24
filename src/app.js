@@ -1,0 +1,530 @@
+/**
+ * JP Business Register v1 — self-hosted x402 sales endpoint (Node / Render)
+ *
+ * Ported from the Cloudflare Workers version (../x402-shop/src/index.js).
+ * The handler below is written against the web-standard fetch API
+ * (Request/Response); server.js adapts Node's http server to it.
+ *
+ * Routes
+ *   GET /                     free: product catalog (name, description, price, schema)
+ *   GET /.well-known/x402     free: same catalog (x402 discovery convention)
+ *   GET /sample               free: 5 verbatim sample rows from the production file
+ *   GET /openapi.json         free: OpenAPI doc with x-payment-info (x402scan reads this)
+ *   GET /healthz              free: 200 liveness probe (Render health check)
+ *   GET /download             paid: x402 (exact, USDC on Base) -> ZIP from local file
+ *
+ * Protocol: x402 v2 on the wire (PAYMENT-REQUIRED / PAYMENT-SIGNATURE /
+ * PAYMENT-RESPONSE headers, CAIP-2 network id), with x402 v1 payment payloads
+ * (X-PAYMENT header, network "base") also accepted for older clients.
+ * Facilitator: PayAI (https://facilitator.payai.network) POST /verify -> /settle.
+ *
+ * Spec references (verified 2026-11-24):
+ *   - x402-foundation/x402 specs/x402-specification-v2.md (sections 5.1-5.4, 7.1-7.3)
+ *   - PayAI facilitator OpenAPI: https://facilitator.payai.network/openapi.json
+ *   - PayAI /supported: x402Version 2 "exact" on eip155:8453 is live.
+ *
+ * The ZIP is NEVER served from a public URL. It is read from the file named
+ * by the DATASET_ZIP_PATH environment variable (on Render: a Secret File
+ * mounted at /etc/secrets/dataset.zip), only after the facilitator has
+ * verified AND settled the payment.
+ */
+
+import { readFile } from "node:fs/promises";
+import sampleData from "./sample.js";
+
+// ---------------------------------------------------------------------------
+// Product / payment constants (single source of truth)
+// ---------------------------------------------------------------------------
+
+const PRODUCT = {
+  name: "JP Business Register — Japanese Customer Support Dialogue Dataset v1",
+  slug: "jp-business-register-v1",
+  version: "v1",
+  rows: 10000,
+  license: "CC-BY-4.0",
+  attribution: "JP Business Register v1",
+  format:
+    "ZIP containing jp_business_register_v1_full_10000.parquet (primary), jp_business_register_v1_full_10000.jsonl, and README_codebook.md",
+  zipFilename: "jp_business_register_v1_full_10000.zip",
+  zipKey: "jp_business_register_v1_full_10000.zip",
+  // Short description for the x402 `resource.description` / accepts entries.
+  // Kept well under 500 chars: some facilitators reject longer descriptions.
+  shortDescription:
+    "10,000 fully synthetic Japanese customer-support dialogues with keigo register labels and ideal/NG response pairs (Parquet + JSONL, ZIP). CC-BY-4.0.",
+  description:
+    "A fully synthetic dataset of 10,000 Japanese customer-support dialogues written in business keigo (honorific Japanese), built for fine-tuning (SFT) and evaluating Japanese-language support models. Each row is one complete exchange: a customer inquiry, a model response that correctly matches a specified politeness register, plus a deliberately inappropriate response for the same scene with a labeled reason — ready to use for SFT, preference/DPO pairs, and register-error evaluation. 10 fictional domains (e-commerce, telecom, hotels, municipal offices, SaaS support, clinic reception, banking, logistics, airlines, utilities), 12 intents, 4 register labels (teineigo / sonkeigo_heavy / kenjougo_heavy / business_standard), difficulty graded 1-3. No real conversations, no scraping, no personal data.",
+  synthetic: true,
+  syntheticMethod:
+    "Qwen2.5-14B-Instruct (4-bit quantized, Apache 2.0) batch generation from programmatic scenario seeds (domain x intent x register x difficulty), followed by rule-based validation: format checks, keigo/register dictionary matching, casual-form rejection in model responses, and exact + near-duplicate removal. Generation acceptance rate 77.3% (10,000 accepted / 12,936 raw generations).",
+  syntheticSource:
+    "Fully fictional scenarios authored for this dataset. No real conversations, no web scraping, no personal data.",
+  contactEmail: "yuito723@muse.ai",
+};
+
+// Column codebook (listing.md section 2)
+const SCHEMA = [
+  { column: "id", type: "string", description: "Unique row ID, e.g. jpbiz-000001" },
+  { column: "domain", type: "string (enum)", description: "ecommerce / telecom / hotel / municipal / saas / clinic_reception / banking / logistics / airline / utility" },
+  { column: "intent", type: "string (enum)", description: "delivery_delay / refund_request / plan_change / complaint / how_to / reservation_change / billing_question / cancellation / appointment_booking / account_issue / product_question / service_outage" },
+  { column: "register_required", type: "string (enum)", description: "Politeness register the response must use: teineigo / sonkeigo_heavy / kenjougo_heavy / business_standard" },
+  { column: "customer_text", type: "string", description: "Customer utterance (Japanese)" },
+  { column: "ideal_response", type: "string", description: "Model response in Japanese, matching register_required" },
+  { column: "ng_response", type: "string", description: "Inappropriate response for the same scene (keigo misuse / rudeness) — for evaluation and DPO use" },
+  { column: "ng_reason", type: "string", description: "Short explanation (Japanese) of what is wrong with ng_response" },
+  { column: "difficulty", type: "int (1-3)", description: "Complexity of the conditions (1 = simple, 3 = compound)" },
+  { column: "char_count_response", type: "int", description: "Character count of ideal_response" },
+];
+
+// Payment terms — x402 "exact" scheme, USDC on Base mainnet.
+// USDC contract on Base: 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 (spec examples).
+const PAYMENT = {
+  scheme: "exact",
+  networkV2: "eip155:8453", // CAIP-2 for Base mainnet (x402 v2)
+  networkV1: "base", // x402 v1 network name for the same chain
+  asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", // USDC on Base
+  amountAtomic: "5000000", // $5.00 — USDC has 6 decimals
+  priceUsd: "5.00",
+  maxTimeoutSeconds: 300,
+  // EIP-712 domain of USDC on Base, required in `extra` so clients can sign
+  // the EIP-3009 authorization (x402 spec v1/v2 examples for Base USDC).
+  extra: { name: "USD Coin", version: "2" },
+};
+
+const DEFAULT_FACILITATOR_URL = "https://facilitator.payai.network";
+const DEFAULT_PAY_TO = "0x09Ca92BDba3da86B0253840285dbA66dce1A78D7";
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+function b64encodeJson(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function b64decodeJson(str) {
+  const bin = atob(str.trim());
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function jsonResponse(obj, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(obj, null, 2), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
+      ...extraHeaders,
+    },
+  });
+}
+
+function config(env) {
+  return {
+    payTo: env.PAY_TO || DEFAULT_PAY_TO,
+    facilitatorUrl: (env.FACILITATOR_URL || DEFAULT_FACILITATOR_URL).replace(/\/+$/, ""),
+    facilitatorApiKey: env.FACILITATOR_API_KEY || null,
+  };
+}
+
+function downloadUrl(request) {
+  return `${new URL(request.url).origin}/download`;
+}
+
+/** x402 v2 PaymentRequirements for the /download resource. */
+function requirementsV2(request, cfg) {
+  return {
+    scheme: PAYMENT.scheme,
+    network: PAYMENT.networkV2,
+    amount: PAYMENT.amountAtomic,
+    asset: PAYMENT.asset,
+    payTo: cfg.payTo,
+    maxTimeoutSeconds: PAYMENT.maxTimeoutSeconds,
+    extra: { ...PAYMENT.extra },
+  };
+}
+
+/** x402 v1 PaymentRequirements (legacy field names) for the same resource. */
+function requirementsV1(request, cfg) {
+  return {
+    scheme: PAYMENT.scheme,
+    network: PAYMENT.networkV1,
+    maxAmountRequired: PAYMENT.amountAtomic,
+    resource: downloadUrl(request),
+    description: PRODUCT.shortDescription,
+    mimeType: "application/zip",
+    payTo: cfg.payTo,
+    maxTimeoutSeconds: PAYMENT.maxTimeoutSeconds,
+    asset: PAYMENT.asset,
+    extra: { ...PAYMENT.extra },
+  };
+}
+
+/** x402 v2 PaymentRequired object (spec section 5.1). */
+function paymentRequiredV2(request, cfg, error) {
+  return {
+    x402Version: 2,
+    error: error || "PAYMENT-SIGNATURE header is required",
+    resource: {
+      url: downloadUrl(request),
+      description: PRODUCT.shortDescription,
+      mimeType: "application/zip",
+    },
+    accepts: [requirementsV2(request, cfg)],
+  };
+}
+
+/** 402 response: v2 PaymentRequired in BOTH the PAYMENT-REQUIRED header and the JSON body. */
+function paymentRequiredResponse(request, cfg, error) {
+  const body = paymentRequiredV2(request, cfg, error);
+  return jsonResponse(body, 402, {
+    "PAYMENT-REQUIRED": b64encodeJson(body),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Catalog / sample / openapi (free routes)
+// ---------------------------------------------------------------------------
+
+function catalog(request, cfg) {
+  const origin = new URL(request.url).origin;
+  return {
+    name: PRODUCT.name,
+    slug: PRODUCT.slug,
+    version: PRODUCT.version,
+    description: PRODUCT.description,
+    rows: PRODUCT.rows,
+    format: PRODUCT.format,
+    license: PRODUCT.license,
+    attribution: PRODUCT.attribution,
+    synthetic: PRODUCT.synthetic,
+    synthetic_method: PRODUCT.syntheticMethod,
+    synthetic_source: PRODUCT.syntheticSource,
+    price: {
+      amount_usd: PAYMENT.priceUsd,
+      amount_atomic: PAYMENT.amountAtomic,
+      asset: PAYMENT.asset,
+      asset_symbol: "USDC",
+      network: PAYMENT.networkV2,
+      scheme: PAYMENT.scheme,
+      pay_to: cfg.payTo,
+    },
+    schema: SCHEMA,
+    endpoints: {
+      catalog: `${origin}/`,
+      sample: `${origin}/sample`,
+      download: `${origin}/download`,
+      openapi: `${origin}/openapi.json`,
+    },
+    x402: {
+      x402Version: 2,
+      facilitator: cfg.facilitatorUrl,
+      payment_header: "PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1)",
+    },
+    contact: PRODUCT.contactEmail,
+  };
+}
+
+function openApiDoc(request, cfg) {
+  const origin = new URL(request.url).origin;
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: PRODUCT.name,
+      version: PRODUCT.version,
+      description: PRODUCT.shortDescription,
+      license: { name: PRODUCT.license },
+      contact: { email: PRODUCT.contactEmail },
+    },
+    servers: [{ url: origin }],
+    paths: {
+      "/": {
+        get: {
+          operationId: "getCatalog",
+          summary: "Product catalog (free)",
+          responses: { "200": { description: "Product description, price and schema as JSON" } },
+        },
+      },
+      "/sample": {
+        get: {
+          operationId: "getSample",
+          summary: "Free preview: 5 verbatim sample rows (free)",
+          responses: { "200": { description: "Sample rows in the exact production schema" } },
+        },
+      },
+      "/download": {
+        get: {
+          operationId: "downloadDataset",
+          summary: "Download the full dataset ZIP (paid, x402)",
+          description:
+            "Returns HTTP 402 with x402 payment requirements when unpaid. Pay $5.00 USDC on Base (exact scheme) and retry with the PAYMENT-SIGNATURE header to receive the ZIP.",
+          "x-402": { priceUsd: 5.0, network: PAYMENT.networkV2, asset: "USDC" },
+          "x-payment-info": {
+            price: { mode: "fixed", amount: PAYMENT.priceUsd, currency: "USD" },
+            protocols: [{ x402: {} }],
+          },
+          responses: {
+            "200": {
+              description: "The dataset ZIP file",
+              content: { "application/zip": { schema: { type: "string", format: "binary" } } },
+            },
+            "402": { description: "Payment required (x402 PaymentRequired in PAYMENT-REQUIRED header and JSON body)" },
+          },
+        },
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Dataset storage (local file via DATASET_ZIP_PATH) — never a public URL
+// ---------------------------------------------------------------------------
+
+let datasetCache = null; // { path, body, size } — the ZIP is immutable per deploy
+
+async function loadDataset(env) {
+  const zipPath = env.DATASET_ZIP_PATH;
+  if (!zipPath) return undefined; // not configured at all
+  if (datasetCache && datasetCache.path === zipPath) return datasetCache;
+  try {
+    const buf = await readFile(zipPath);
+    datasetCache = { path: zipPath, body: buf, size: buf.byteLength };
+    return datasetCache;
+  } catch {
+    return null; // configured but unreadable / missing
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Facilitator calls (PayAI: POST /verify, POST /settle)
+// ---------------------------------------------------------------------------
+
+async function facilitatorPost(cfg, path, payload) {
+  const headers = { "Content-Type": "application/json" };
+  // PayAI's public lane works without a key while free credits last;
+  // a merchant API key (JWT) is only needed for authenticated lanes.
+  if (cfg.facilitatorApiKey) headers["Authorization"] = `Bearer ${cfg.facilitatorApiKey}`;
+  const res = await fetch(`${cfg.facilitatorUrl}${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  try {
+    return { status: res.status, json: JSON.parse(text) };
+  } catch {
+    return { status: res.status, json: null, raw: text };
+  }
+}
+
+/**
+ * Validate the client's chosen terms against ours BEFORE calling the
+ * facilitator, and build the facilitator request in the client's version.
+ * Returns { error } or { facilitatorBody, version }.
+ */
+function buildFacilitatorBody(request, cfg, paymentPayload) {
+  if (!paymentPayload || typeof paymentPayload !== "object") {
+    return { error: "payment payload is not a JSON object" };
+  }
+  const version = paymentPayload.x402Version;
+
+  if (version === 2) {
+    const a = paymentPayload.accepted;
+    if (!a) return { error: "v2 payment payload is missing `accepted`" };
+    if (a.scheme !== PAYMENT.scheme) return { error: "unsupported scheme" };
+    if (a.network !== PAYMENT.networkV2) return { error: "unsupported network" };
+    if (String(a.asset).toLowerCase() !== PAYMENT.asset.toLowerCase()) return { error: "unsupported asset" };
+    if (String(a.payTo).toLowerCase() !== cfg.payTo.toLowerCase()) return { error: "payTo mismatch" };
+    if (String(a.amount) !== PAYMENT.amountAtomic) return { error: "amount mismatch" };
+    return {
+      version,
+      facilitatorBody: {
+        x402Version: 2,
+        paymentPayload,
+        paymentRequirements: requirementsV2(request, cfg),
+      },
+    };
+  }
+
+  if (version === 1) {
+    if (paymentPayload.scheme !== PAYMENT.scheme) return { error: "unsupported scheme" };
+    if (paymentPayload.network !== PAYMENT.networkV1) return { error: "unsupported network" };
+    const auth = paymentPayload.payload && paymentPayload.payload.authorization;
+    if (!auth) return { error: "v1 payment payload is missing EIP-3009 authorization" };
+    if (String(auth.to).toLowerCase() !== cfg.payTo.toLowerCase()) return { error: "payTo mismatch" };
+    if (String(auth.value) !== PAYMENT.amountAtomic) return { error: "amount mismatch" };
+    return {
+      version,
+      facilitatorBody: {
+        x402Version: 1,
+        paymentPayload,
+        paymentRequirements: requirementsV1(request, cfg),
+      },
+    };
+  }
+
+  return { error: `unsupported x402Version: ${version}` };
+}
+
+// ---------------------------------------------------------------------------
+// Paid download flow: verify -> load -> settle -> deliver
+// (x402 "authorization" flow, spec section 6.1: funds move only after the
+// resource is ready; if settlement fails the file is NOT delivered.)
+// ---------------------------------------------------------------------------
+
+async function handleDownload(request, env, cfg) {
+  const paymentHeader =
+    request.headers.get("PAYMENT-SIGNATURE") || request.headers.get("X-PAYMENT");
+
+  if (!paymentHeader) {
+    return paymentRequiredResponse(request, cfg);
+  }
+
+  // Never take money for a file we cannot deliver.
+  const stored = await loadDataset(env);
+  if (stored === undefined) {
+    return jsonResponse(
+      { error: "dataset_not_configured", message: "DATASET_ZIP_PATH is not configured on this deployment." },
+      503
+    );
+  }
+  if (stored === null) {
+    return jsonResponse(
+      { error: "dataset_unavailable", message: "The file named by DATASET_ZIP_PATH could not be read." },
+      503
+    );
+  }
+
+  let paymentPayload;
+  try {
+    paymentPayload = b64decodeJson(paymentHeader);
+  } catch {
+    return paymentRequiredResponse(request, cfg, "payment header is not valid base64 JSON");
+  }
+
+  const built = buildFacilitatorBody(request, cfg, paymentPayload);
+  if (built.error) {
+    return paymentRequiredResponse(request, cfg, built.error);
+  }
+
+  // 1) Verify (read-only; does not move funds)
+  let verify;
+  try {
+    verify = await facilitatorPost(cfg, "/verify", built.facilitatorBody);
+  } catch (e) {
+    return jsonResponse({ error: "facilitator_unreachable", message: String(e) }, 502);
+  }
+  if (!verify.json || verify.json.isValid !== true) {
+    const reason =
+      (verify.json && (verify.json.invalidReason || verify.json.invalidMessage)) ||
+      "payment verification failed";
+    return paymentRequiredResponse(request, cfg, `invalid payment: ${reason}`);
+  }
+
+  // 2) Settle (moves the USDC on-chain via the facilitator)
+  let settle;
+  try {
+    settle = await facilitatorPost(cfg, "/settle", built.facilitatorBody);
+  } catch (e) {
+    return jsonResponse({ error: "facilitator_unreachable", message: String(e) }, 502);
+  }
+  if (!settle.json || settle.json.success !== true) {
+    const settleResponse = settle.json || { success: false, errorReason: "unknown", transaction: "", network: PAYMENT.networkV2 };
+    return jsonResponse(
+      { error: "settlement_failed", settle: settleResponse },
+      402,
+      { "PAYMENT-RESPONSE": b64encodeJson(settleResponse), "X-PAYMENT-RESPONSE": b64encodeJson(settleResponse) }
+    );
+  }
+
+  // 3) Deliver the ZIP, with the settlement receipt header (spec section 5.3)
+  const settleResponse = {
+    success: true,
+    transaction: settle.json.transaction,
+    network: settle.json.network,
+    payer: settle.json.payer,
+  };
+  const receipt = b64encodeJson(settleResponse);
+  return new Response(request.method === "HEAD" ? null : stored.body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="${PRODUCT.zipFilename}"`,
+      "Content-Length": String(stored.size),
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
+      "PAYMENT-RESPONSE": receipt,
+      "X-PAYMENT-RESPONSE": receipt,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+export default {
+  async fetch(request, env) {
+    const cfg = config(env);
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const isHead = request.method === "HEAD";
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+          "Access-Control-Allow-Headers": "PAYMENT-SIGNATURE, X-PAYMENT, Content-Type",
+          "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
+        },
+      });
+    }
+
+    if (request.method !== "GET" && !isHead) {
+      return jsonResponse({ error: "method_not_allowed" }, 405);
+    }
+
+    switch (path) {
+      case "/healthz": {
+        const res = jsonResponse({ status: "ok" });
+        return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
+      }
+      case "/":
+      case "/.well-known/x402": {
+        const res = jsonResponse(catalog(request, cfg));
+        return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
+      }
+      case "/sample": {
+        const body = {
+          dataset: PRODUCT.name,
+          license: PRODUCT.license,
+          synthetic: PRODUCT.synthetic,
+          note: sampleData.note,
+          schema: SCHEMA,
+          sample_rows: sampleData.rows,
+        };
+        const res = jsonResponse(body);
+        return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
+      }
+      case "/openapi.json": {
+        const res = jsonResponse(openApiDoc(request, cfg));
+        return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
+      }
+      case "/download":
+        return handleDownload(request, env, cfg);
+      default:
+        return jsonResponse(
+          { error: "not_found", catalog: `${url.origin}/` },
+          404
+        );
+    }
+  },
+};

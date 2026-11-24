@@ -1,0 +1,27 @@
+# JP Business Register v1 — x402 shop on Render
+# Setup steps: see deploy-runbook.md in this repository.
+#
+# NOTE: render.yaml covers the service definition only. The dataset ZIP is
+# NOT in this repository — add it in the Render Dashboard as a Secret File
+# named "dataset.zip" (mounted at /etc/secrets/dataset.zip) before the first
+# paid download can succeed. See deploy-runbook.md.
+services:
+  - type: web
+    name: jpbiz-x402-shop
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      # USDC (Base mainnet) recipient for the $5.00 dataset price.
+      - key: PAY_TO
+        value: 0x09Ca92BDba3da86B0253840285dbA66dce1A78D7
+      # PayAI facilitator (x402 /verify + /settle). No API key is needed on
+      # the public lane while free credits last; if a merchant key is minted
+      # later, add FACILITATOR_API_KEY in the Dashboard (never in git).
+      - key: FACILITATOR_URL
+        value: https://facilitator.payai.network
+      # Where the Secret File "dataset.zip" is mounted by Render.
+      - key: DATASET_ZIP_PATH
+        value: /etc/secrets/dataset.zip
