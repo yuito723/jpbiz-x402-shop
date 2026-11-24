@@ -73,3 +73,23 @@ PASS  E3 response is not the ZIP
 PASS  E4 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
 
 ALL ENCRYPTED-MODE CHECKS PASSED
+
+=== 2026-11-24 x402scan input-schema fix (src/app.js openApiDoc) ===
+Change: GET /download gained an explicit input schema — requestBody
+{ required: false, content: { "application/json": { schema:
+{ type: "object", properties: {}, additionalProperties: false } } } }
+(the endpoint takes no input; this states it explicitly for x402scan's
+"Missing input schema" validation). Also added info.x-guidance
+(agent guidance: catalog/sample preview, /download is x402 $5.00 USDC
+on Base, retry with PAYMENT-SIGNATURE returns the ZIP).
+Verified against a locally booted server (node server.js, PORT=18799,
+no dataset configured):
+PASS  GET /healthz -> 200
+PASS  GET / -> 200
+PASS  GET /sample -> 200 with 5 rows
+PASS  GET /download unpaid -> 402 with PAYMENT-REQUIRED header
+PASS  GET /openapi.json -> 200; info.x-guidance present
+PASS  openapi /download requestBody present, required=false, empty-object schema (properties {}, additionalProperties false)
+PASS  openapi x-payment-info unchanged (fixed 5.00 USD, protocols [{x402:{}}]); responses 200/402 unchanged
+PASS  regression: scripts/local-test.mjs — ALL CHECKS PASSED
+PASS  regression: scripts/local-test-enc.mjs — ALL ENCRYPTED-MODE CHECKS PASSED

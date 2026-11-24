@@ -250,6 +250,8 @@ function openApiDoc(request, cfg) {
       title: PRODUCT.name,
       version: PRODUCT.version,
       description: PRODUCT.shortDescription,
+      "x-guidance":
+        "JP Business Register v1 is a dataset of 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0). GET / returns the product catalog and GET /sample returns 5 free sample rows so you can preview the exact schema before buying. GET /download takes no input parameters and no request body: call it without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base (exact scheme), then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
       license: { name: PRODUCT.license },
       contact: { email: PRODUCT.contactEmail },
     },
@@ -279,6 +281,19 @@ function openApiDoc(request, cfg) {
           "x-payment-info": {
             price: { mode: "fixed", amount: PAYMENT.priceUsd, currency: "USD" },
             protocols: [{ x402: {} }],
+          },
+          // Input schema (x402scan discovery): /download takes no input at
+          // all — no query parameters and no body. The empty-object
+          // requestBody states that explicitly so agents/validators can see
+          // there is nothing to send besides the payment header.
+          requestBody: {
+            required: false,
+            description: "No input: this endpoint takes no parameters and no request body. The only input is the x402 payment header (PAYMENT-SIGNATURE) on the paid retry.",
+            content: {
+              "application/json": {
+                schema: { type: "object", properties: {}, additionalProperties: false },
+              },
+            },
           },
           responses: {
             "200": {
