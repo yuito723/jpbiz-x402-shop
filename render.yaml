@@ -1,4 +1,4 @@
-# JP Business Register v1 — x402 shop on Render
+# JP Business Register x402 shop on Render (two products: /download and /email/download)
 # Setup steps: see deploy-runbook.md in this repository.
 #
 # NOTE: render.yaml covers the service definition only. The dataset ZIP is
@@ -43,3 +43,9 @@ services:
       # and the server falls through to the encrypted source above.
       - key: DATASET_ZIP_PATH
         value: /etc/secrets/dataset.zip
+      # Product 2 (JP Business Email Register v1): encrypted the same way
+      # with the SAME DATASET_KEY; ciphertext chunks live in ./data-email.
+      - key: EMAIL_DATASET_ENC_PATH
+        value: ./email.zip.enc
+      - key: EMAIL_DATASET_ENC_B64_DIR
+        value: ./data-email

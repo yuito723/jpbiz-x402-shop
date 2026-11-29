@@ -127,6 +127,17 @@ deploy-runbook.md の該当節を参照）。
   1サービス常時起動相当でほぼ上限になるため、複数サービスを
   常時起動させないこと。
 
+## 商品2（JP Business Email Register v1）の追加（2026-11-29）
+
+- ルート: `GET /email/sample`（無料5行）と `GET /email/download`（$5.00、x402）。
+  商品1の `/sample` `/download` は不変。カタログ `GET /` と `/openapi.json` に両商品を掲載。
+- 暗号化は商品1と同一方式・**同一の `DATASET_KEY`**。暗号文チャンクは
+  リポジトリの `data-email/email.enc.b64.NNN`（生成: `scripts/encrypt-email-dataset.mjs`）。
+- 環境変数は `EMAIL_DATASET_ZIP_PATH` / `EMAIL_DATASET_ENC_PATH`（既定
+  `./email.zip.enc`）/ `EMAIL_DATASET_ENC_B64_DIR`（既定 `./data-email`）。
+  既定値で本番構成になるため、Render 側の追加設定は不要（render.yaml にも記載済み）。
+- ローカル検証: `node scripts/local-test-email.mjs`（モック決済で ZIP バイト一致まで確認）。
+
 ## 障害時の切り分け
 
 - `/healthz` が返らない → Render のデプロイログ／サービスログを確認。

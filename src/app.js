@@ -6,12 +6,14 @@
  * (Request/Response); server.js adapts Node's http server to it.
  *
  * Routes
- *   GET /                     free: product catalog (name, description, price, schema)
+ *   GET /                     free: shop catalog (both products)
  *   GET /.well-known/x402     free: same catalog (x402 discovery convention)
- *   GET /sample               free: 5 verbatim sample rows from the production file
+ *   GET /sample               free: 5 verbatim sample rows (product 1)
+ *   GET /email/sample         free: 5 verbatim sample rows (product 2)
  *   GET /openapi.json         free: OpenAPI doc with x-payment-info (x402scan reads this)
  *   GET /healthz              free: 200 liveness probe (Render health check)
- *   GET /download             paid: x402 (exact, USDC on Base) -> ZIP from local file
+ *   GET /download             paid: x402 (exact, USDC on Base) -> product 1 ZIP
+ *   GET /email/download       paid: x402 (exact, USDC on Base) -> product 2 ZIP
  *
  * Protocol: x402 v2 on the wire (PAYMENT-REQUIRED / PAYMENT-SIGNATURE /
  * PAYMENT-RESPONSE headers, CAIP-2 network id), with x402 v1 payment payloads
@@ -36,6 +38,10 @@
  *      repository; decrypted in memory with DATASET_KEY. This is the source
  *      used in production on Render: the ciphertext is public, the key is
  *      only in the Render Dashboard environment.
+ * Product 2 uses the identical scheme with its own env vars
+ * (EMAIL_DATASET_ZIP_PATH / EMAIL_DATASET_ENC_PATH default ./email.zip.enc /
+ * EMAIL_DATASET_ENC_B64_DIR default ./data-email, chunks email.enc.b64.NNN)
+ * and the SAME DATASET_KEY.
  * DATASET_KEY is base64 of 32 random bytes and must NEVER be committed.
  */
 
@@ -43,6 +49,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { createDecipheriv, scryptSync } from "node:crypto";
 import sampleData from "./sample.js";
+import emailSampleData from "./sample-email.js";
 
 // ---------------------------------------------------------------------------
 // Product / payment constants (single source of truth)
@@ -87,6 +94,77 @@ const SCHEMA = [
   { column: "char_count_response", type: "int", description: "Character count of ideal_response" },
 ];
 
+// ---------------------------------------------------------------------------
+// Product 2: JP Business Email Register v1 (added 2026-11-29)
+// ---------------------------------------------------------------------------
+
+const SCHEMA_EMAIL = [
+  { column: "id", type: "string", description: "Unique row ID, e.g. jpmail-000001" },
+  { column: "domain", type: "string (enum)", description: "manufacturing / it_services / trading / retail / finance / real_estate / logistics / construction / hospitality / education" },
+  { column: "intent", type: "string (enum)", description: "request / apology / reminder / thanks / proposal / report / scheduling / quotation / complaint_handling / refusal / introduction / delivery_notice" },
+  { column: "register_required", type: "string (enum)", description: "Politeness register the email must use: teineigo / sonkeigo_heavy / kenjougo_heavy / business_standard" },
+  { column: "subject", type: "string", description: "Email subject line (Japanese)" },
+  { column: "ideal_body", type: "string", description: "Model email body in Japanese, matching register_required" },
+  { column: "ng_body", type: "string", description: "Inappropriate email body for the same scene (keigo misuse / missing formal elements) — for evaluation and DPO use" },
+  { column: "ng_reason", type: "string", description: "Short explanation (Japanese) of what is wrong with ng_body" },
+  { column: "difficulty", type: "int (1-3)", description: "Complexity of the conditions (1 = simple, 3 = compound)" },
+  { column: "char_count_body", type: "int", description: "Character count of ideal_body" },
+];
+
+const PRODUCT_EMAIL = {
+  name: "JP Business Email Register — Japanese Business Email Dataset v1",
+  slug: "jp-business-email-register-v1",
+  version: "v1",
+  rows: 10000,
+  license: "CC-BY-4.0",
+  attribution: "JP Business Email Register v1",
+  format:
+    "ZIP containing jp_business_email_v1_full_10000.parquet (primary), jp_business_email_v1_full_10000.jsonl, and README_codebook.md",
+  zipFilename: "jp_business_email_v1_full_10000.zip",
+  shortDescription:
+    "10,000 fully synthetic Japanese business emails (subject + body) with keigo register labels and ideal/NG body pairs (Parquet + JSONL, ZIP). CC-BY-4.0.",
+  description:
+    "A fully synthetic dataset of 10,000 Japanese business emails (subject + body) written in business keigo (honorific Japanese), built for fine-tuning (SFT) and evaluating Japanese-language business-writing models. Each row is one complete email: a subject line, a model body that correctly matches a specified politeness register, plus a deliberately inappropriate body for the same scene with a labeled reason — ready to use for SFT, preference/DPO pairs, and register-error evaluation. 10 fictional domains (manufacturing, IT services, trading, retail, finance, real estate, logistics, construction, hospitality, education), 12 intents (request, apology, reminder, thanks, proposal, report, scheduling, quotation, complaint handling, refusal, introduction, delivery notice), 4 register labels (teineigo / sonkeigo_heavy / kenjougo_heavy / business_standard), difficulty graded 1-3. Addressees are masked names (e.g. 株式会社△△ / 〇〇様). No real emails, no scraping, no personal data.",
+  synthetic: true,
+  syntheticMethod:
+    "Qwen2.5-14B-Instruct (4-bit quantized, Apache 2.0) batch generation from programmatic scenario seeds (domain x intent x register x difficulty), followed by rule-based validation: format checks, greeting and keigo/register dictionary matching, casual-form rejection in model bodies, banned-content filtering (no real company/person names, no email addresses, URLs or phone numbers), and exact + near-duplicate removal. Generation acceptance rate 89.2% (10,000 accepted / 11,216 raw generations).",
+  syntheticSource:
+    "Fully fictional scenarios authored for this dataset. No real emails, no web scraping, no personal data.",
+  contactEmail: "yuito723@muse.ai",
+};
+
+/**
+ * Per-product routing/storage descriptor. `price` references a PAYMENT_*
+ * entry; both products are $5.00 today, but the amount is read per product
+ * so a future price change touches one place.
+ */
+const PRODUCTS = {
+  register: {
+    product: PRODUCT,
+    schema: SCHEMA,
+    sampleData,
+    samplePath: "/sample",
+    downloadPath: "/download",
+    priceKey: "PAYMENT",
+    envPrefix: "DATASET",
+    defaultEncPath: "./dataset.zip.enc",
+    defaultEncDir: "./data",
+    chunkPattern: /^dataset\.enc\.b64\.\d+$/,
+  },
+  email: {
+    product: PRODUCT_EMAIL,
+    schema: SCHEMA_EMAIL,
+    sampleData: emailSampleData,
+    samplePath: "/email/sample",
+    downloadPath: "/email/download",
+    priceKey: "PAYMENT_EMAIL",
+    envPrefix: "EMAIL_DATASET",
+    defaultEncPath: "./email.zip.enc",
+    defaultEncDir: "./data-email",
+    chunkPattern: /^email\.enc\.b64\.\d+$/,
+  },
+};
+
 // Payment terms — x402 "exact" scheme, USDC on Base mainnet.
 // USDC contract on Base: 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 (spec examples).
 const PAYMENT = {
@@ -101,6 +179,14 @@ const PAYMENT = {
   // the EIP-3009 authorization (x402 spec v1/v2 examples for Base USDC).
   extra: { name: "USD Coin", version: "2" },
 };
+
+// Product 2 payment terms: identical to product 1 ($5.00 USDC on Base).
+const PAYMENT_EMAIL = { ...PAYMENT };
+
+/** Payment terms for one product descriptor. */
+function priceOf(desc) {
+  return desc.priceKey === "PAYMENT_EMAIL" ? PAYMENT_EMAIL : PAYMENT;
+}
 
 const DEFAULT_FACILITATOR_URL = "https://facilitator.payai.network";
 const DEFAULT_PAY_TO = "0x09Ca92BDba3da86B0253840285dbA66dce1A78D7";
@@ -144,56 +230,58 @@ function config(env) {
   };
 }
 
-function downloadUrl(request) {
-  return `${new URL(request.url).origin}/download`;
+function downloadUrl(request, desc) {
+  return `${new URL(request.url).origin}${desc.downloadPath}`;
 }
 
-/** x402 v2 PaymentRequirements for the /download resource. */
-function requirementsV2(request, cfg) {
+/** x402 v2 PaymentRequirements for one product's download resource. */
+function requirementsV2(request, cfg, desc) {
+  const price = priceOf(desc);
   return {
-    scheme: PAYMENT.scheme,
-    network: PAYMENT.networkV2,
-    amount: PAYMENT.amountAtomic,
-    asset: PAYMENT.asset,
+    scheme: price.scheme,
+    network: price.networkV2,
+    amount: price.amountAtomic,
+    asset: price.asset,
     payTo: cfg.payTo,
-    maxTimeoutSeconds: PAYMENT.maxTimeoutSeconds,
-    extra: { ...PAYMENT.extra },
+    maxTimeoutSeconds: price.maxTimeoutSeconds,
+    extra: { ...price.extra },
   };
 }
 
 /** x402 v1 PaymentRequirements (legacy field names) for the same resource. */
-function requirementsV1(request, cfg) {
+function requirementsV1(request, cfg, desc) {
+  const price = priceOf(desc);
   return {
-    scheme: PAYMENT.scheme,
-    network: PAYMENT.networkV1,
-    maxAmountRequired: PAYMENT.amountAtomic,
-    resource: downloadUrl(request),
-    description: PRODUCT.shortDescription,
+    scheme: price.scheme,
+    network: price.networkV1,
+    maxAmountRequired: price.amountAtomic,
+    resource: downloadUrl(request, desc),
+    description: desc.product.shortDescription,
     mimeType: "application/zip",
     payTo: cfg.payTo,
-    maxTimeoutSeconds: PAYMENT.maxTimeoutSeconds,
-    asset: PAYMENT.asset,
-    extra: { ...PAYMENT.extra },
+    maxTimeoutSeconds: price.maxTimeoutSeconds,
+    asset: price.asset,
+    extra: { ...price.extra },
   };
 }
 
 /** x402 v2 PaymentRequired object (spec section 5.1). */
-function paymentRequiredV2(request, cfg, error) {
+function paymentRequiredV2(request, cfg, desc, error) {
   return {
     x402Version: 2,
     error: error || "PAYMENT-SIGNATURE header is required",
     resource: {
-      url: downloadUrl(request),
-      description: PRODUCT.shortDescription,
+      url: downloadUrl(request, desc),
+      description: desc.product.shortDescription,
       mimeType: "application/zip",
     },
-    accepts: [requirementsV2(request, cfg)],
+    accepts: [requirementsV2(request, cfg, desc)],
   };
 }
 
 /** 402 response: v2 PaymentRequired in BOTH the PAYMENT-REQUIRED header and the JSON body. */
-function paymentRequiredResponse(request, cfg, error) {
-  const body = paymentRequiredV2(request, cfg, error);
+function paymentRequiredResponse(request, cfg, desc, error) {
+  const body = paymentRequiredV2(request, cfg, desc, error);
   return jsonResponse(body, 402, {
     "PAYMENT-REQUIRED": b64encodeJson(body),
   });
@@ -203,34 +291,58 @@ function paymentRequiredResponse(request, cfg, error) {
 // Catalog / sample / openapi (free routes)
 // ---------------------------------------------------------------------------
 
-function catalog(request, cfg) {
+/** One product's catalog entry (used for the top-level fields and `products`). */
+function productEntry(request, cfg, desc) {
   const origin = new URL(request.url).origin;
+  const p = desc.product;
+  const price = priceOf(desc);
   return {
-    name: PRODUCT.name,
-    slug: PRODUCT.slug,
-    version: PRODUCT.version,
-    description: PRODUCT.description,
-    rows: PRODUCT.rows,
-    format: PRODUCT.format,
-    license: PRODUCT.license,
-    attribution: PRODUCT.attribution,
-    synthetic: PRODUCT.synthetic,
-    synthetic_method: PRODUCT.syntheticMethod,
-    synthetic_source: PRODUCT.syntheticSource,
+    name: p.name,
+    slug: p.slug,
+    version: p.version,
+    description: p.description,
+    rows: p.rows,
+    format: p.format,
+    license: p.license,
+    attribution: p.attribution,
+    synthetic: p.synthetic,
+    synthetic_method: p.syntheticMethod,
+    synthetic_source: p.syntheticSource,
     price: {
-      amount_usd: PAYMENT.priceUsd,
-      amount_atomic: PAYMENT.amountAtomic,
-      asset: PAYMENT.asset,
+      amount_usd: price.priceUsd,
+      amount_atomic: price.amountAtomic,
+      asset: price.asset,
       asset_symbol: "USDC",
-      network: PAYMENT.networkV2,
-      scheme: PAYMENT.scheme,
+      network: price.networkV2,
+      scheme: price.scheme,
       pay_to: cfg.payTo,
     },
-    schema: SCHEMA,
+    schema: desc.schema,
+    endpoints: {
+      sample: `${origin}${desc.samplePath}`,
+      download: `${origin}${desc.downloadPath}`,
+    },
+  };
+}
+
+function catalog(request, cfg) {
+  const origin = new URL(request.url).origin;
+  // Top-level fields stay product 1 (backwards compatibility with the
+  // original single-product catalog); `products` lists every product.
+  const first = productEntry(request, cfg, PRODUCTS.register);
+  return {
+    ...first,
+    shop: "JP Business Register x402 Shop",
+    products: [
+      first,
+      productEntry(request, cfg, PRODUCTS.email),
+    ],
     endpoints: {
       catalog: `${origin}/`,
       sample: `${origin}/sample`,
       download: `${origin}/download`,
+      email_sample: `${origin}/email/sample`,
+      email_download: `${origin}/email/download`,
       openapi: `${origin}/openapi.json`,
     },
     x402: {
@@ -242,16 +354,55 @@ function catalog(request, cfg) {
   };
 }
 
+/** OpenAPI operation object for one product's paid download path. */
+function downloadOperation(desc, operationId) {
+  const price = priceOf(desc);
+  return {
+    get: {
+      operationId,
+      summary: `Download the full dataset ZIP — ${desc.product.name} (paid, x402)`,
+      description:
+        "Returns HTTP 402 with x402 payment requirements when unpaid. Pay $5.00 USDC on Base (exact scheme) and retry with the PAYMENT-SIGNATURE header to receive the ZIP.",
+      "x-402": { priceUsd: 5.0, network: price.networkV2, asset: "USDC" },
+      "x-payment-info": {
+        price: { mode: "fixed", amount: price.priceUsd, currency: "USD" },
+        protocols: [{ x402: {} }],
+      },
+      // Input schema (x402scan discovery): the download paths take no input
+      // at all — no query parameters and no body. The empty-object
+      // requestBody states that explicitly so agents/validators can see
+      // there is nothing to send besides the payment header.
+      requestBody: {
+        required: false,
+        description: "No input: this endpoint takes no parameters and no request body. The only input is the x402 payment header (PAYMENT-SIGNATURE) on the paid retry.",
+        content: {
+          "application/json": {
+            schema: { type: "object", properties: {}, additionalProperties: false },
+          },
+        },
+      },
+      responses: {
+        "200": {
+          description: "The dataset ZIP file",
+          content: { "application/zip": { schema: { type: "string", format: "binary" } } },
+        },
+        "402": { description: "Payment required (x402 PaymentRequired in PAYMENT-REQUIRED header and JSON body)" },
+      },
+    },
+  };
+}
+
 function openApiDoc(request, cfg) {
   const origin = new URL(request.url).origin;
   return {
     openapi: "3.1.0",
     info: {
-      title: PRODUCT.name,
+      title: "JP Business Register x402 Shop — Japanese business datasets",
       version: PRODUCT.version,
-      description: PRODUCT.shortDescription,
+      description:
+        "Two fully synthetic Japanese business datasets, $5.00 each via x402 (USDC on Base): JP Business Register v1 (customer-support dialogues) at GET /download, and JP Business Email Register v1 (business emails) at GET /email/download.",
       "x-guidance":
-        "JP Business Register v1 is a dataset of 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0). GET / returns the product catalog and GET /sample returns 5 free sample rows so you can preview the exact schema before buying. GET /download takes no input parameters and no request body: call it without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base (exact scheme), then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
+        "This shop sells two datasets, each $5.00 USDC on Base via x402 (exact scheme). (1) JP Business Register v1: 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /sample, buy via GET /download. (2) JP Business Email Register v1: 10,000 fully synthetic Japanese business emails, subject + body (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /email/sample, buy via GET /email/download. GET / returns the catalog for both products. The download endpoints take no input parameters and no request body: call one without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base, then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
       license: { name: PRODUCT.license },
       contact: { email: PRODUCT.contactEmail },
     },
@@ -260,50 +411,26 @@ function openApiDoc(request, cfg) {
       "/": {
         get: {
           operationId: "getCatalog",
-          summary: "Product catalog (free)",
-          responses: { "200": { description: "Product description, price and schema as JSON" } },
+          summary: "Product catalog for both datasets (free)",
+          responses: { "200": { description: "Product descriptions, prices and schemas as JSON" } },
         },
       },
       "/sample": {
         get: {
           operationId: "getSample",
-          summary: "Free preview: 5 verbatim sample rows (free)",
+          summary: "Free preview: 5 verbatim sample rows of JP Business Register v1 (free)",
           responses: { "200": { description: "Sample rows in the exact production schema" } },
         },
       },
-      "/download": {
+      "/download": downloadOperation(PRODUCTS.register, "downloadDataset"),
+      "/email/sample": {
         get: {
-          operationId: "downloadDataset",
-          summary: "Download the full dataset ZIP (paid, x402)",
-          description:
-            "Returns HTTP 402 with x402 payment requirements when unpaid. Pay $5.00 USDC on Base (exact scheme) and retry with the PAYMENT-SIGNATURE header to receive the ZIP.",
-          "x-402": { priceUsd: 5.0, network: PAYMENT.networkV2, asset: "USDC" },
-          "x-payment-info": {
-            price: { mode: "fixed", amount: PAYMENT.priceUsd, currency: "USD" },
-            protocols: [{ x402: {} }],
-          },
-          // Input schema (x402scan discovery): /download takes no input at
-          // all — no query parameters and no body. The empty-object
-          // requestBody states that explicitly so agents/validators can see
-          // there is nothing to send besides the payment header.
-          requestBody: {
-            required: false,
-            description: "No input: this endpoint takes no parameters and no request body. The only input is the x402 payment header (PAYMENT-SIGNATURE) on the paid retry.",
-            content: {
-              "application/json": {
-                schema: { type: "object", properties: {}, additionalProperties: false },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "The dataset ZIP file",
-              content: { "application/zip": { schema: { type: "string", format: "binary" } } },
-            },
-            "402": { description: "Payment required (x402 PaymentRequired in PAYMENT-REQUIRED header and JSON body)" },
-          },
+          operationId: "getEmailSample",
+          summary: "Free preview: 5 verbatim sample rows of JP Business Email Register v1 (free)",
+          responses: { "200": { description: "Sample rows in the exact production schema" } },
         },
       },
+      "/email/download": downloadOperation(PRODUCTS.email, "downloadEmailDataset"),
     },
   };
 }
@@ -324,7 +451,7 @@ function openApiDoc(request, cfg) {
 //   AES key = scrypt(DATASET_KEY bytes, salt, 32), AES-256-GCM.
 // ---------------------------------------------------------------------------
 
-let datasetCache = null; // { sourceId, body, size } — immutable per deploy
+const datasetCaches = new Map(); // desc.downloadPath -> { sourceId, body, size }
 
 function decryptDataset(encBuf, keyB64) {
   const keyBytes = Buffer.from(keyB64, "base64");
@@ -339,9 +466,9 @@ function decryptDataset(encBuf, keyB64) {
   return Buffer.concat([decipher.update(data), decipher.final()]);
 }
 
-async function readEncryptedParts(dir) {
+async function readEncryptedParts(dir, pattern) {
   const names = (await readdir(dir))
-    .filter((n) => /^dataset\.enc\.b64\.\d+$/.test(n))
+    .filter((n) => pattern.test(n))
     .sort();
   if (names.length === 0) return null;
   let b64 = "";
@@ -351,13 +478,21 @@ async function readEncryptedParts(dir) {
   return Buffer.from(b64, "base64");
 }
 
-async function loadDataset(env) {
-  const zipPath = env.DATASET_ZIP_PATH || null;
+/**
+ * Load one product's ZIP. Env vars are per product via desc.envPrefix:
+ * product 1 uses DATASET_* (the original names), product 2 EMAIL_DATASET_*.
+ * The decryption key is shared: DATASET_KEY for both products.
+ * Returns { body, size }, null (configured but unloadable) or undefined
+ * (nothing configured) — same contract as the original single-product loader.
+ */
+async function loadDataset(env, desc) {
+  const zipPath = env[`${desc.envPrefix}_ZIP_PATH`] || null;
   const key = env.DATASET_KEY || null;
-  const encPath = env.DATASET_ENC_PATH || "./dataset.zip.enc";
-  const encDir = env.DATASET_ENC_B64_DIR || "./data";
+  const encPath = env[`${desc.envPrefix}_ENC_PATH`] || desc.defaultEncPath;
+  const encDir = env[`${desc.envPrefix}_ENC_B64_DIR`] || desc.defaultEncDir;
   const sourceId = [zipPath, key ? "key" : "nokey", encPath, encDir].join("|");
-  if (datasetCache && datasetCache.sourceId === sourceId) return datasetCache;
+  const cached = datasetCaches.get(desc.downloadPath);
+  if (cached && cached.sourceId === sourceId) return cached;
 
   const configured = Boolean(zipPath || key);
   const attempts = [];
@@ -371,7 +506,7 @@ async function loadDataset(env) {
       return decryptDataset(enc, key);
     });
     attempts.push(async () => {
-      const enc = await readEncryptedParts(path.resolve(encDir));
+      const enc = await readEncryptedParts(path.resolve(encDir), desc.chunkPattern);
       if (!enc) throw new Error("no encrypted parts found");
       return decryptDataset(enc, key);
     });
@@ -380,8 +515,9 @@ async function loadDataset(env) {
   for (const attempt of attempts) {
     try {
       const buf = await attempt();
-      datasetCache = { sourceId, body: buf, size: buf.byteLength };
-      return datasetCache;
+      const entry = { sourceId, body: buf, size: buf.byteLength };
+      datasetCaches.set(desc.downloadPath, entry);
+      return entry;
     } catch {
       /* fall through to the next source */
     }
@@ -416,7 +552,8 @@ async function facilitatorPost(cfg, path, payload) {
  * facilitator, and build the facilitator request in the client's version.
  * Returns { error } or { facilitatorBody, version }.
  */
-function buildFacilitatorBody(request, cfg, paymentPayload) {
+function buildFacilitatorBody(request, cfg, desc, paymentPayload) {
+  const price = priceOf(desc);
   if (!paymentPayload || typeof paymentPayload !== "object") {
     return { error: "payment payload is not a JSON object" };
   }
@@ -425,34 +562,34 @@ function buildFacilitatorBody(request, cfg, paymentPayload) {
   if (version === 2) {
     const a = paymentPayload.accepted;
     if (!a) return { error: "v2 payment payload is missing `accepted`" };
-    if (a.scheme !== PAYMENT.scheme) return { error: "unsupported scheme" };
-    if (a.network !== PAYMENT.networkV2) return { error: "unsupported network" };
-    if (String(a.asset).toLowerCase() !== PAYMENT.asset.toLowerCase()) return { error: "unsupported asset" };
+    if (a.scheme !== price.scheme) return { error: "unsupported scheme" };
+    if (a.network !== price.networkV2) return { error: "unsupported network" };
+    if (String(a.asset).toLowerCase() !== price.asset.toLowerCase()) return { error: "unsupported asset" };
     if (String(a.payTo).toLowerCase() !== cfg.payTo.toLowerCase()) return { error: "payTo mismatch" };
-    if (String(a.amount) !== PAYMENT.amountAtomic) return { error: "amount mismatch" };
+    if (String(a.amount) !== price.amountAtomic) return { error: "amount mismatch" };
     return {
       version,
       facilitatorBody: {
         x402Version: 2,
         paymentPayload,
-        paymentRequirements: requirementsV2(request, cfg),
+        paymentRequirements: requirementsV2(request, cfg, desc),
       },
     };
   }
 
   if (version === 1) {
-    if (paymentPayload.scheme !== PAYMENT.scheme) return { error: "unsupported scheme" };
-    if (paymentPayload.network !== PAYMENT.networkV1) return { error: "unsupported network" };
+    if (paymentPayload.scheme !== price.scheme) return { error: "unsupported scheme" };
+    if (paymentPayload.network !== price.networkV1) return { error: "unsupported network" };
     const auth = paymentPayload.payload && paymentPayload.payload.authorization;
     if (!auth) return { error: "v1 payment payload is missing EIP-3009 authorization" };
     if (String(auth.to).toLowerCase() !== cfg.payTo.toLowerCase()) return { error: "payTo mismatch" };
-    if (String(auth.value) !== PAYMENT.amountAtomic) return { error: "amount mismatch" };
+    if (String(auth.value) !== price.amountAtomic) return { error: "amount mismatch" };
     return {
       version,
       facilitatorBody: {
         x402Version: 1,
         paymentPayload,
-        paymentRequirements: requirementsV1(request, cfg),
+        paymentRequirements: requirementsV1(request, cfg, desc),
       },
     };
   }
@@ -466,19 +603,20 @@ function buildFacilitatorBody(request, cfg, paymentPayload) {
 // resource is ready; if settlement fails the file is NOT delivered.)
 // ---------------------------------------------------------------------------
 
-async function handleDownload(request, env, cfg) {
+async function handleDownload(request, env, cfg, desc) {
+  const price = priceOf(desc);
   const paymentHeader =
     request.headers.get("PAYMENT-SIGNATURE") || request.headers.get("X-PAYMENT");
 
   if (!paymentHeader) {
-    return paymentRequiredResponse(request, cfg);
+    return paymentRequiredResponse(request, cfg, desc);
   }
 
   // Never take money for a file we cannot deliver.
-  const stored = await loadDataset(env);
+  const stored = await loadDataset(env, desc);
   if (stored === undefined) {
     return jsonResponse(
-      { error: "dataset_not_configured", message: "No dataset source is configured on this deployment (set DATASET_ZIP_PATH, or DATASET_KEY for the encrypted dataset)." },
+      { error: "dataset_not_configured", message: `No dataset source is configured on this deployment for ${desc.product.slug} (set ${desc.envPrefix}_ZIP_PATH, or DATASET_KEY for the encrypted dataset).` },
       503
     );
   }
@@ -493,12 +631,12 @@ async function handleDownload(request, env, cfg) {
   try {
     paymentPayload = b64decodeJson(paymentHeader);
   } catch {
-    return paymentRequiredResponse(request, cfg, "payment header is not valid base64 JSON");
+    return paymentRequiredResponse(request, cfg, desc, "payment header is not valid base64 JSON");
   }
 
-  const built = buildFacilitatorBody(request, cfg, paymentPayload);
+  const built = buildFacilitatorBody(request, cfg, desc, paymentPayload);
   if (built.error) {
-    return paymentRequiredResponse(request, cfg, built.error);
+    return paymentRequiredResponse(request, cfg, desc, built.error);
   }
 
   // 1) Verify (read-only; does not move funds)
@@ -512,7 +650,7 @@ async function handleDownload(request, env, cfg) {
     const reason =
       (verify.json && (verify.json.invalidReason || verify.json.invalidMessage)) ||
       "payment verification failed";
-    return paymentRequiredResponse(request, cfg, `invalid payment: ${reason}`);
+    return paymentRequiredResponse(request, cfg, desc, `invalid payment: ${reason}`);
   }
 
   // 2) Settle (moves the USDC on-chain via the facilitator)
@@ -523,7 +661,7 @@ async function handleDownload(request, env, cfg) {
     return jsonResponse({ error: "facilitator_unreachable", message: String(e) }, 502);
   }
   if (!settle.json || settle.json.success !== true) {
-    const settleResponse = settle.json || { success: false, errorReason: "unknown", transaction: "", network: PAYMENT.networkV2 };
+    const settleResponse = settle.json || { success: false, errorReason: "unknown", transaction: "", network: price.networkV2 };
     return jsonResponse(
       { error: "settlement_failed", settle: settleResponse },
       402,
@@ -543,7 +681,7 @@ async function handleDownload(request, env, cfg) {
     status: 200,
     headers: {
       "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${PRODUCT.zipFilename}"`,
+      "Content-Disposition": `attachment; filename="${desc.product.zipFilename}"`,
       "Content-Length": String(stored.size),
       "Cache-Control": "no-store",
       "Access-Control-Allow-Origin": "*",
@@ -591,14 +729,16 @@ export default {
         const res = jsonResponse(catalog(request, cfg));
         return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
       }
-      case "/sample": {
+      case "/sample":
+      case "/email/sample": {
+        const desc = path === "/sample" ? PRODUCTS.register : PRODUCTS.email;
         const body = {
-          dataset: PRODUCT.name,
-          license: PRODUCT.license,
-          synthetic: PRODUCT.synthetic,
-          note: sampleData.note,
-          schema: SCHEMA,
-          sample_rows: sampleData.rows,
+          dataset: desc.product.name,
+          license: desc.product.license,
+          synthetic: desc.product.synthetic,
+          note: desc.sampleData.note,
+          schema: desc.schema,
+          sample_rows: desc.sampleData.rows,
         };
         const res = jsonResponse(body);
         return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
@@ -608,7 +748,9 @@ export default {
         return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
       }
       case "/download":
-        return handleDownload(request, env, cfg);
+        return handleDownload(request, env, cfg, PRODUCTS.register);
+      case "/email/download":
+        return handleDownload(request, env, cfg, PRODUCTS.email);
       default:
         return jsonResponse(
           { error: "not_found", catalog: `${url.origin}/` },

@@ -18,6 +18,10 @@
  *   DATASET_ENC_PATH  encrypted ZIP file (default ./dataset.zip.enc)
  *   DATASET_ENC_B64_DIR  dir with dataset.enc.b64.NNN chunks committed in
  *                     the repo (default ./data; production source on Render)
+ *   EMAIL_DATASET_ZIP_PATH / EMAIL_DATASET_ENC_PATH /
+ *   EMAIL_DATASET_ENC_B64_DIR  same trio for product 2 (JP Business Email
+ *                     Register; defaults ./email.zip.enc and ./data-email).
+ *                     Both products share the one DATASET_KEY.
  */
 import { createServer } from "node:http";
 import app from "./src/app.js";
@@ -30,6 +34,9 @@ const env = {
   DATASET_KEY: process.env.DATASET_KEY,
   DATASET_ENC_PATH: process.env.DATASET_ENC_PATH,
   DATASET_ENC_B64_DIR: process.env.DATASET_ENC_B64_DIR,
+  EMAIL_DATASET_ZIP_PATH: process.env.EMAIL_DATASET_ZIP_PATH,
+  EMAIL_DATASET_ENC_PATH: process.env.EMAIL_DATASET_ENC_PATH,
+  EMAIL_DATASET_ENC_B64_DIR: process.env.EMAIL_DATASET_ENC_B64_DIR,
 };
 
 const port = Number(process.env.PORT) || 10000;

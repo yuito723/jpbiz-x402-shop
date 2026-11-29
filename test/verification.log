@@ -74,22 +74,44 @@ PASS  E4 paid without key -> 503 dataset_not_configured — status=503 error=dat
 
 ALL ENCRYPTED-MODE CHECKS PASSED
 
-=== 2026-11-24 x402scan input-schema fix (src/app.js openApiDoc) ===
-Change: GET /download gained an explicit input schema — requestBody
-{ required: false, content: { "application/json": { schema:
-{ type: "object", properties: {}, additionalProperties: false } } } }
-(the endpoint takes no input; this states it explicitly for x402scan's
-"Missing input schema" validation). Also added info.x-guidance
-(agent guidance: catalog/sample preview, /download is x402 $5.00 USDC
-on Base, retry with PAYMENT-SIGNATURE returns the ZIP).
-Verified against a locally booted server (node server.js, PORT=18799,
-no dataset configured):
-PASS  GET /healthz -> 200
-PASS  GET / -> 200
-PASS  GET /sample -> 200 with 5 rows
-PASS  GET /download unpaid -> 402 with PAYMENT-REQUIRED header
-PASS  GET /openapi.json -> 200; info.x-guidance present
-PASS  openapi /download requestBody present, required=false, empty-object schema (properties {}, additionalProperties false)
-PASS  openapi x-payment-info unchanged (fixed 5.00 USD, protocols [{x402:{}}]); responses 200/402 unchanged
-PASS  regression: scripts/local-test.mjs — ALL CHECKS PASSED
-PASS  regression: scripts/local-test-enc.mjs — ALL ENCRYPTED-MODE CHECKS PASSED
+mock facilitator listening on 127.0.0.1:18761
+
+=== Product 2: JP Business Email Register (encrypted mode) ===
+
+--- M1: data-email/ + data/ chunks + correct DATASET_KEY ---
+PASS  M1 GET /healthz -> 200
+PASS  M1 GET / -> 200
+PASS  M1 catalog lists 2 products
+PASS  M1 catalog products are register + email — jp-business-register-v1,jp-business-email-register-v1
+PASS  M1 catalog email endpoints
+PASS  M1 catalog email price $5.00 atomic
+PASS  M1 catalog top-level still product 1
+PASS  M1 openapi has /email/download with x-payment-info
+PASS  M1 openapi /email/download price 5.00
+PASS  M1 openapi still has /download with x-payment-info
+PASS  M1 openapi has /email/sample
+PASS  M1 GET /email/sample -> 200 with 5 rows
+PASS  M1 /email/sample rows carry full email schema
+PASS  M1 /email/sample ids are the listing selection — jpmail-000003,jpmail-000101,jpmail-000074,jpmail-000018,jpmail-000042
+PASS  M1 /email/sample dataset name
+PASS  M1 GET /sample unchanged (5 register rows)
+PASS  M1 GET /email/download unpaid -> 402 — status=402
+PASS  M1 402 has PAYMENT-REQUIRED header
+PASS  M1 accepts scheme/network/amount/asset/payTo
+PASS  M1 resource.url ends /email/download — http://127.0.0.1:18762/email/download
+PASS  M1 402 body JSON == header JSON
+PASS  M1 paid v2 /email/download -> 200 — status=200
+PASS  M1 email ZIP bytes identical to original — 4540021 vs 4540021
+PASS  M1 email download filename
+PASS  M1 paid v1 /email/download -> 200 + identical ZIP
+PASS  M1 paid v2 /download still delivers register ZIP byte-identical — 3212089 vs 3212089
+
+--- M2: data-email/ chunks + WRONG DATASET_KEY ---
+PASS  M2 unpaid -> 402 still served
+PASS  M2 paid with wrong key -> 503 (no delivery) — status=503
+PASS  M2 response is not the ZIP
+
+--- M3: data-email/ chunks present but DATASET_KEY unset ---
+PASS  M3 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
+
+ALL PRODUCT-2 CHECKS PASSED

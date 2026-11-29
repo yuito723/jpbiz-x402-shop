@@ -5,3 +5,4 @@ node_modules/
 # (The base64 chunks under data/ ARE committed on purpose; the key is not.)
 .dataset-key.local
 dataset.zip.enc
+email.zip.enc
