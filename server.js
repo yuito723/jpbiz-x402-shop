@@ -21,7 +21,11 @@
  *   EMAIL_DATASET_ZIP_PATH / EMAIL_DATASET_ENC_PATH /
  *   EMAIL_DATASET_ENC_B64_DIR  same trio for product 2 (JP Business Email
  *                     Register; defaults ./email.zip.enc and ./data-email).
- *                     Both products share the one DATASET_KEY.
+ *   PROOFREADING_DATASET_ZIP_PATH / PROOFREADING_DATASET_ENC_PATH /
+ *   PROOFREADING_DATASET_ENC_B64_DIR  same trio for product 3 (JP Business
+ *                     Proofreading Register; defaults ./proofreading.zip.enc
+ *                     and ./data-proofreading).
+ *                     All products share the one DATASET_KEY.
  */
 import { createServer } from "node:http";
 import app from "./src/app.js";
@@ -37,6 +41,9 @@ const env = {
   EMAIL_DATASET_ZIP_PATH: process.env.EMAIL_DATASET_ZIP_PATH,
   EMAIL_DATASET_ENC_PATH: process.env.EMAIL_DATASET_ENC_PATH,
   EMAIL_DATASET_ENC_B64_DIR: process.env.EMAIL_DATASET_ENC_B64_DIR,
+  PROOFREADING_DATASET_ZIP_PATH: process.env.PROOFREADING_DATASET_ZIP_PATH,
+  PROOFREADING_DATASET_ENC_PATH: process.env.PROOFREADING_DATASET_ENC_PATH,
+  PROOFREADING_DATASET_ENC_B64_DIR: process.env.PROOFREADING_DATASET_ENC_B64_DIR,
 };
 
 const port = Number(process.env.PORT) || 10000;

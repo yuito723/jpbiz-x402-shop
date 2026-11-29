@@ -182,7 +182,7 @@ await res.text();
 res = await fetch(`${M1}/`);
 const catalogBody = await res.json();
 check("M1 GET / -> 200", res.status === 200);
-check("M1 catalog lists 2 products", Array.isArray(catalogBody.products) && catalogBody.products.length === 2);
+check("M1 catalog lists products (register + email first)", Array.isArray(catalogBody.products) && catalogBody.products.length >= 2);
 check(
   "M1 catalog products are register + email",
   catalogBody.products?.[0]?.slug === "jp-business-register-v1" &&

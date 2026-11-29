@@ -1,12 +1,14 @@
 # JP Business Register x402 Shop (Node / Render)
 
-Self-hosted [x402](https://www.x402.org/) sales endpoint for two Japanese
+Self-hosted [x402](https://www.x402.org/) sales endpoint for three Japanese
 business datasets:
 
 1. **JP Business Register — Japanese Customer Support Dialogue Dataset v1**
    (`GET /sample` / `GET /download`)
 2. **JP Business Email Register — Japanese Business Email Dataset v1**
    (`GET /email/sample` / `GET /email/download`, added 2026-11-29)
+3. **JP Business Proofreading Register — Japanese Business Proofreading Dataset v1**
+   (`GET /proofreading/sample` / `GET /proofreading/download`, added 2026-11-30)
 
 A buyer (human or AI agent) pays **$5.00 in USDC on Base mainnet** through the
 x402 protocol and immediately receives the dataset ZIP. Payment verification
@@ -16,9 +18,10 @@ and never sees a private key.
 
 > The dataset ZIPs are **not** in this repository in plaintext. They are
 > distributed **encrypted**: the AES-256-GCM ciphertext ships as base64
-> chunks under [`data/`](data/) (product 1) and [`data-email/`](data-email/)
-> (product 2), and the server decrypts them in memory with `DATASET_KEY`
-> (one shared key for both products), which exists only in the Render
+> chunks under [`data/`](data/) (product 1), [`data-email/`](data-email/)
+> (product 2) and [`data-proofreading/`](data-proofreading/)
+> (product 3), and the server decrypts them in memory with `DATASET_KEY`
+> (one shared key for all products), which exists only in the Render
 > Dashboard environment — never in git. A file is delivered only after a
 > payment has been verified **and** settled. Setup: see
 > [deploy-runbook.md](deploy-runbook.md).
@@ -69,18 +72,41 @@ and never sees a private key.
   `subject`, `ideal_body`, `ng_body`, `ng_reason`, `difficulty`,
   `char_count_body`.
 
+## Product 3 — JP Business Proofreading Register v1
+
+- 10,000 fully synthetic Japanese business proofreading pairs: an erroneous
+  text and its corrected version, with character-exact error span
+  annotations, for GEC training / evaluation and proofreading assistants.
+- Built by generating correct business texts first and injecting errors
+  programmatically, so every `error_spans` entry describes the true
+  difference between the two texts (verified in both directions for all
+  10,000 rows).
+- 10 error types (punctuation, particle, missing_char, okurigana,
+  homophone, ranuki, typo, keigo_misuse, inuki, double_keigo; 18,119 spans
+  total), 10 fictional domains, difficulty 1–3 (= number of errors).
+  No real texts, no scraping, no personal data.
+- Base texts generated with Qwen2.5-14B-Instruct (Apache 2.0); errors
+  injected by a deterministic rule-based engine.
+- Format: ZIP containing Parquet (primary), JSONL, and a codebook README.
+- License: **CC-BY-4.0** (attribution: "JP Business Proofreading Register v1").
+- Schema (9 columns): `id`, `domain`, `source_text`, `corrected_text`,
+  `error_types`, `error_spans`, `num_errors`, `difficulty`,
+  `char_count_source`.
+
 ## Endpoints
 
 | route | price | description |
 | --- | --- | --- |
-| `GET /` | free | Shop catalog JSON (both products; top-level fields are product 1, `products` lists all) |
+| `GET /` | free | Shop catalog JSON (all products; top-level fields are product 1, `products` lists all) |
 | `GET /.well-known/x402` | free | Same catalog (x402 discovery convention) |
 | `GET /sample` | free | 5 verbatim sample rows of product 1 |
 | `GET /email/sample` | free | 5 verbatim sample rows of product 2 |
-| `GET /openapi.json` | free | OpenAPI 3.1 doc with `x-payment-info` for both paid paths (read by x402scan) |
+| `GET /proofreading/sample` | free | 5 verbatim sample rows of product 3 |
+| `GET /openapi.json` | free | OpenAPI 3.1 doc with `x-payment-info` for all paid paths (read by x402scan) |
 | `GET /healthz` | free | Liveness probe (`{"status":"ok"}`), used by Render health checks |
 | `GET /download` | **$5.00** | Product 1 dataset ZIP, behind x402 payment |
 | `GET /email/download` | **$5.00** | Product 2 dataset ZIP, behind x402 payment |
+| `GET /proofreading/download` | **$5.00** | Product 3 dataset ZIP, behind x402 payment |
 
 ## Payment terms (x402)
 
@@ -122,7 +148,8 @@ Local verification (mock facilitator, no real money):
 ```sh
 npm run test:local               # plaintext mode (product 1) — writes test/verification.log
 node scripts/local-test-enc.mjs  # encrypted mode (product 1) — appends to test/verification.log
-node scripts/local-test-email.mjs # product 2 encrypted mode + two-product catalog — appends
+node scripts/local-test-email.mjs # product 2 encrypted mode + catalog — appends
+node scripts/local-test-proofreading.mjs # product 3 encrypted mode + three-product catalog — appends
 ```
 
 ## Configuration (environment variables)
@@ -142,12 +169,17 @@ Dataset sources are tried in this priority order; the first that loads wins:
 | `EMAIL_DATASET_ZIP_PATH` | no | Product 2, priority 1: plaintext ZIP path. |
 | `EMAIL_DATASET_ENC_PATH` | no | Product 2, priority 2: encrypted ZIP file (default `./email.zip.enc`; not in git). |
 | `EMAIL_DATASET_ENC_B64_DIR` | no | Product 2, priority 3 — production source. Directory with `email.enc.b64.NNN` chunks (default `./data-email`). Product 2 uses the same `DATASET_KEY`. |
+| `PROOFREADING_DATASET_ZIP_PATH` | no | Product 3, priority 1: plaintext ZIP path. |
+| `PROOFREADING_DATASET_ENC_PATH` | no | Product 3, priority 2: encrypted ZIP file (default `./proofreading.zip.enc`; not in git). |
+| `PROOFREADING_DATASET_ENC_B64_DIR` | no | Product 3, priority 3 — production source. Directory with `proofreading.enc.b64.NNN` chunks (default `./data-proofreading`). Product 3 uses the same `DATASET_KEY`. |
 
 ## Encrypted dataset format
 
-Produced by `scripts/encrypt-dataset.mjs` (product 1) and
+Produced by `scripts/encrypt-dataset.mjs` (product 1),
 `scripts/encrypt-email-dataset.mjs` (product 2, chunks under
-`data-email/`). Layout of the ciphertext (before base64 chunking):
+`data-email/`) and `scripts/encrypt-proofreading-dataset.mjs` (product 3,
+chunks under `data-proofreading/`). Layout of the ciphertext (before
+base64 chunking):
 
 ```
 salt(16 bytes) || iv(12 bytes) || authTag(16 bytes) || ciphertext
@@ -163,11 +195,12 @@ auth tag, so the server answers 503 instead of delivering anything.
 
 - `server.js` — Node http adapter (standard library only)
 - `src/app.js` — shop logic: catalog, samples, OpenAPI, x402 verify→settle→deliver, per-product dataset load/decrypt
-- `src/sample.js` / `src/sample-email.js` — the 5 free preview rows per product (verbatim production data)
+- `src/sample.js` / `src/sample-email.js` / `src/sample-proofreading.js` — the 5 free preview rows per product (verbatim production data)
 - `data/dataset.enc.b64.NNN` — product 1 encrypted dataset (base64 chunks, committed)
 - `data-email/email.enc.b64.NNN` — product 2 encrypted dataset (base64 chunks, committed)
-- `scripts/encrypt-dataset.mjs` / `scripts/encrypt-email-dataset.mjs` — build the `.enc` files + chunk dirs from the plaintext ZIPs and `.dataset-key.local`
-- `scripts/local-test.mjs` / `scripts/local-test-enc.mjs` / `scripts/local-test-email.mjs` — local verification suites
+- `data-proofreading/proofreading.enc.b64.NNN` — product 3 encrypted dataset (base64 chunks, committed)
+- `scripts/encrypt-dataset.mjs` / `scripts/encrypt-email-dataset.mjs` / `scripts/encrypt-proofreading-dataset.mjs` — build the `.enc` files + chunk dirs from the plaintext ZIPs and `.dataset-key.local`
+- `scripts/local-test.mjs` / `scripts/local-test-enc.mjs` / `scripts/local-test-email.mjs` / `scripts/local-test-proofreading.mjs` — local verification suites
 - `render.yaml` — Render Blueprint (Web Service, free plan)
 - `deploy-runbook.md` — deployment procedure
 

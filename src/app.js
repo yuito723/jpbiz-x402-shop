@@ -6,14 +6,16 @@
  * (Request/Response); server.js adapts Node's http server to it.
  *
  * Routes
- *   GET /                     free: shop catalog (both products)
+ *   GET /                     free: shop catalog (all products)
  *   GET /.well-known/x402     free: same catalog (x402 discovery convention)
  *   GET /sample               free: 5 verbatim sample rows (product 1)
  *   GET /email/sample         free: 5 verbatim sample rows (product 2)
+ *   GET /proofreading/sample  free: 5 verbatim sample rows (product 3)
  *   GET /openapi.json         free: OpenAPI doc with x-payment-info (x402scan reads this)
  *   GET /healthz              free: 200 liveness probe (Render health check)
  *   GET /download             paid: x402 (exact, USDC on Base) -> product 1 ZIP
  *   GET /email/download       paid: x402 (exact, USDC on Base) -> product 2 ZIP
+ *   GET /proofreading/download paid: x402 (exact, USDC on Base) -> product 3 ZIP
  *
  * Protocol: x402 v2 on the wire (PAYMENT-REQUIRED / PAYMENT-SIGNATURE /
  * PAYMENT-RESPONSE headers, CAIP-2 network id), with x402 v1 payment payloads
@@ -41,7 +43,9 @@
  * Product 2 uses the identical scheme with its own env vars
  * (EMAIL_DATASET_ZIP_PATH / EMAIL_DATASET_ENC_PATH default ./email.zip.enc /
  * EMAIL_DATASET_ENC_B64_DIR default ./data-email, chunks email.enc.b64.NNN)
- * and the SAME DATASET_KEY.
+ * and the SAME DATASET_KEY. Product 3 likewise (PROOFREADING_DATASET_*,
+ * default ./proofreading.zip.enc / ./data-proofreading, chunks
+ * proofreading.enc.b64.NNN), same key.
  * DATASET_KEY is base64 of 32 random bytes and must NEVER be committed.
  */
 
@@ -50,6 +54,7 @@ import path from "node:path";
 import { createDecipheriv, scryptSync } from "node:crypto";
 import sampleData from "./sample.js";
 import emailSampleData from "./sample-email.js";
+import proofreadingSampleData from "./sample-proofreading.js";
 
 // ---------------------------------------------------------------------------
 // Product / payment constants (single source of truth)
@@ -133,9 +138,47 @@ const PRODUCT_EMAIL = {
   contactEmail: "yuito723@muse.ai",
 };
 
+// ---------------------------------------------------------------------------
+// Product 3: JP Business Proofreading Register v1 (added 2026-11-30)
+// ---------------------------------------------------------------------------
+
+const SCHEMA_PROOFREADING = [
+  { column: "id", type: "string", description: "Unique row ID, e.g. jpproof-000001" },
+  { column: "domain", type: "string (enum)", description: "sales / general_affairs / accounting / engineering / human_resources / customer_support / marketing / planning / procurement / legal" },
+  { column: "source_text", type: "string", description: "Japanese business text containing 1-3 injected errors" },
+  { column: "corrected_text", type: "string", description: "The corrected text" },
+  { column: "error_types", type: "list[string]", description: "Error categories present: punctuation / particle / missing_char / okurigana / homophone / ranuki / typo / keigo_misuse / inuki / double_keigo" },
+  { column: "error_spans", type: "list[object]", description: "{start, end, wrong, correct, type} — character offsets into source_text; applying all spans to source_text yields corrected_text exactly" },
+  { column: "num_errors", type: "int (1-3)", description: "Number of error spans in the row" },
+  { column: "difficulty", type: "int (1-3)", description: "Equals num_errors (1 = single error, 3 = three errors)" },
+  { column: "char_count_source", type: "int", description: "Character count of source_text" },
+];
+
+const PRODUCT_PROOFREADING = {
+  name: "JP Business Proofreading Register — Japanese Business Proofreading Dataset v1",
+  slug: "jp-business-proofreading-register-v1",
+  version: "v1",
+  rows: 10000,
+  license: "CC-BY-4.0",
+  attribution: "JP Business Proofreading Register v1",
+  format:
+    "ZIP containing jp_business_proofreading_v1_full_10000.parquet (primary), jp_business_proofreading_v1_full_10000.jsonl, and README_codebook.md",
+  zipFilename: "jp_business_proofreading_v1_full_10000.zip",
+  shortDescription:
+    "10,000 fully synthetic Japanese business proofreading pairs (erroneous text -> corrected text) with character-exact error span annotations (Parquet + JSONL, ZIP). CC-BY-4.0.",
+  description:
+    "A fully synthetic dataset of 10,000 Japanese business-writing proofreading pairs: an erroneous text and its corrected version, with character-exact error annotations. Built for training and evaluating Japanese grammatical error correction (GEC) models, proofreading assistants and error-detection benchmarks. Every row was built by generating a correct business text first and then injecting errors programmatically, so each error_spans entry is guaranteed to describe the true difference between the two texts — no noisy post-hoc labeling. Consistency was mechanically verified in both directions for all 10,000 rows. 10 error types (punctuation, particle, missing_char, okurigana, homophone, ranuki, typo, keigo_misuse, inuki, double_keigo; 18,119 spans total), 10 fictional business domains (sales, general affairs, accounting, engineering, human resources, customer support, marketing, planning, procurement, legal), difficulty graded 1-3 (= number of errors). Texts span email, chat, report, notice, proposal and minutes fragments. No real texts, no scraping, no personal data.",
+  synthetic: true,
+  syntheticMethod:
+    "Correct base texts generated with Qwen2.5-14B-Instruct (4-bit quantized, Apache 2.0) on Google Colab from domain x genre x topic seeds, filtered by rule-based checks (final-segment acceptance 95.8%); errors then injected by a deterministic rule-based engine (curated phrase dictionaries, guarded regex rules, Janome morphological analysis for particle / ra-nuki / i-nuki transformations) with span offsets recorded at injection time. Independent validation re-checked every row: span consistency 10,000/10,000 in both directions, JSONL/Parquet cross-check 0 mismatches.",
+  syntheticSource:
+    "Fully fictional scenarios authored for this dataset. No real texts, no web scraping, no personal data.",
+  contactEmail: "yuito723@muse.ai",
+};
+
 /**
  * Per-product routing/storage descriptor. `price` references a PAYMENT_*
- * entry; both products are $5.00 today, but the amount is read per product
+ * entry; all products are $5.00 today, but the amount is read per product
  * so a future price change touches one place.
  */
 const PRODUCTS = {
@@ -163,6 +206,18 @@ const PRODUCTS = {
     defaultEncDir: "./data-email",
     chunkPattern: /^email\.enc\.b64\.\d+$/,
   },
+  proofreading: {
+    product: PRODUCT_PROOFREADING,
+    schema: SCHEMA_PROOFREADING,
+    sampleData: proofreadingSampleData,
+    samplePath: "/proofreading/sample",
+    downloadPath: "/proofreading/download",
+    priceKey: "PAYMENT_PROOFREADING",
+    envPrefix: "PROOFREADING_DATASET",
+    defaultEncPath: "./proofreading.zip.enc",
+    defaultEncDir: "./data-proofreading",
+    chunkPattern: /^proofreading\.enc\.b64\.\d+$/,
+  },
 };
 
 // Payment terms — x402 "exact" scheme, USDC on Base mainnet.
@@ -183,9 +238,14 @@ const PAYMENT = {
 // Product 2 payment terms: identical to product 1 ($5.00 USDC on Base).
 const PAYMENT_EMAIL = { ...PAYMENT };
 
+// Product 3 payment terms: identical to product 1 ($5.00 USDC on Base).
+const PAYMENT_PROOFREADING = { ...PAYMENT };
+
+const PAYMENTS = { PAYMENT, PAYMENT_EMAIL, PAYMENT_PROOFREADING };
+
 /** Payment terms for one product descriptor. */
 function priceOf(desc) {
-  return desc.priceKey === "PAYMENT_EMAIL" ? PAYMENT_EMAIL : PAYMENT;
+  return PAYMENTS[desc.priceKey] || PAYMENT;
 }
 
 const DEFAULT_FACILITATOR_URL = "https://facilitator.payai.network";
@@ -336,6 +396,7 @@ function catalog(request, cfg) {
     products: [
       first,
       productEntry(request, cfg, PRODUCTS.email),
+      productEntry(request, cfg, PRODUCTS.proofreading),
     ],
     endpoints: {
       catalog: `${origin}/`,
@@ -343,6 +404,8 @@ function catalog(request, cfg) {
       download: `${origin}/download`,
       email_sample: `${origin}/email/sample`,
       email_download: `${origin}/email/download`,
+      proofreading_sample: `${origin}/proofreading/sample`,
+      proofreading_download: `${origin}/proofreading/download`,
       openapi: `${origin}/openapi.json`,
     },
     x402: {
@@ -400,9 +463,9 @@ function openApiDoc(request, cfg) {
       title: "JP Business Register x402 Shop — Japanese business datasets",
       version: PRODUCT.version,
       description:
-        "Two fully synthetic Japanese business datasets, $5.00 each via x402 (USDC on Base): JP Business Register v1 (customer-support dialogues) at GET /download, and JP Business Email Register v1 (business emails) at GET /email/download.",
+        "Three fully synthetic Japanese business datasets, $5.00 each via x402 (USDC on Base): JP Business Register v1 (customer-support dialogues) at GET /download, JP Business Email Register v1 (business emails) at GET /email/download, and JP Business Proofreading Register v1 (proofreading pairs with exact error spans) at GET /proofreading/download.",
       "x-guidance":
-        "This shop sells two datasets, each $5.00 USDC on Base via x402 (exact scheme). (1) JP Business Register v1: 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /sample, buy via GET /download. (2) JP Business Email Register v1: 10,000 fully synthetic Japanese business emails, subject + body (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /email/sample, buy via GET /email/download. GET / returns the catalog for both products. The download endpoints take no input parameters and no request body: call one without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base, then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
+        "This shop sells three datasets, each $5.00 USDC on Base via x402 (exact scheme). (1) JP Business Register v1: 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /sample, buy via GET /download. (2) JP Business Email Register v1: 10,000 fully synthetic Japanese business emails, subject + body (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /email/sample, buy via GET /email/download. (3) JP Business Proofreading Register v1: 10,000 fully synthetic Japanese business proofreading pairs (erroneous text -> corrected text) with character-exact error span annotations (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /proofreading/sample, buy via GET /proofreading/download. GET / returns the catalog for all products. The download endpoints take no input parameters and no request body: call one without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base, then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
       license: { name: PRODUCT.license },
       contact: { email: PRODUCT.contactEmail },
     },
@@ -411,7 +474,7 @@ function openApiDoc(request, cfg) {
       "/": {
         get: {
           operationId: "getCatalog",
-          summary: "Product catalog for both datasets (free)",
+          summary: "Product catalog for all datasets (free)",
           responses: { "200": { description: "Product descriptions, prices and schemas as JSON" } },
         },
       },
@@ -431,6 +494,14 @@ function openApiDoc(request, cfg) {
         },
       },
       "/email/download": downloadOperation(PRODUCTS.email, "downloadEmailDataset"),
+      "/proofreading/sample": {
+        get: {
+          operationId: "getProofreadingSample",
+          summary: "Free preview: 5 verbatim sample rows of JP Business Proofreading Register v1 (free)",
+          responses: { "200": { description: "Sample rows in the exact production schema" } },
+        },
+      },
+      "/proofreading/download": downloadOperation(PRODUCTS.proofreading, "downloadProofreadingDataset"),
     },
   };
 }
@@ -730,8 +801,9 @@ export default {
         return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
       }
       case "/sample":
-      case "/email/sample": {
-        const desc = path === "/sample" ? PRODUCTS.register : PRODUCTS.email;
+      case "/email/sample":
+      case "/proofreading/sample": {
+        const desc = Object.values(PRODUCTS).find((d) => d.samplePath === path);
         const body = {
           dataset: desc.product.name,
           license: desc.product.license,
@@ -751,6 +823,8 @@ export default {
         return handleDownload(request, env, cfg, PRODUCTS.register);
       case "/email/download":
         return handleDownload(request, env, cfg, PRODUCTS.email);
+      case "/proofreading/download":
+        return handleDownload(request, env, cfg, PRODUCTS.proofreading);
       default:
         return jsonResponse(
           { error: "not_found", catalog: `${url.origin}/` },

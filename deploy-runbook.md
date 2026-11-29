@@ -138,6 +138,17 @@ deploy-runbook.md の該当節を参照）。
   既定値で本番構成になるため、Render 側の追加設定は不要（render.yaml にも記載済み）。
 - ローカル検証: `node scripts/local-test-email.mjs`（モック決済で ZIP バイト一致まで確認）。
 
+## 商品3（JP Business Proofreading Register v1）の追加（2026-11-30）
+
+- ルート: `GET /proofreading/sample`（無料5行）と `GET /proofreading/download`（$5.00、x402）。
+  商品1・2のルートは不変。カタログ `GET /` と `/openapi.json` に3商品を掲載。
+- 暗号化は商品1・2と同一方式・**同一の `DATASET_KEY`**。暗号文チャンクは
+  リポジトリの `data-proofreading/proofreading.enc.b64.NNN`（生成: `scripts/encrypt-proofreading-dataset.mjs`）。
+- 環境変数は `PROOFREADING_DATASET_ZIP_PATH` / `PROOFREADING_DATASET_ENC_PATH`（既定
+  `./proofreading.zip.enc`）/ `PROOFREADING_DATASET_ENC_B64_DIR`（既定 `./data-proofreading`）。
+  既定値で本番構成になるため、Render 側の追加設定は不要（render.yaml にも記載済み）。
+- ローカル検証: `node scripts/local-test-proofreading.mjs`（モック決済で ZIP バイト一致まで確認）。
+
 ## 障害時の切り分け
 
 - `/healthz` が返らない → Render のデプロイログ／サービスログを確認。
