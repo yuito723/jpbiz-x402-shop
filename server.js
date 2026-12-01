@@ -25,6 +25,10 @@
  *   PROOFREADING_DATASET_ENC_B64_DIR  same trio for product 3 (JP Business
  *                     Proofreading Register; defaults ./proofreading.zip.enc
  *                     and ./data-proofreading).
+ *   REWRITE_DATASET_ZIP_PATH / REWRITE_DATASET_ENC_PATH /
+ *   REWRITE_DATASET_ENC_B64_DIR  same trio for product 4 (JP Business
+ *                     Rewrite Register; defaults ./rewrite.zip.enc
+ *                     and ./data-rewrite).
  *                     All products share the one DATASET_KEY.
  */
 import { createServer } from "node:http";
@@ -44,6 +48,9 @@ const env = {
   PROOFREADING_DATASET_ZIP_PATH: process.env.PROOFREADING_DATASET_ZIP_PATH,
   PROOFREADING_DATASET_ENC_PATH: process.env.PROOFREADING_DATASET_ENC_PATH,
   PROOFREADING_DATASET_ENC_B64_DIR: process.env.PROOFREADING_DATASET_ENC_B64_DIR,
+  REWRITE_DATASET_ZIP_PATH: process.env.REWRITE_DATASET_ZIP_PATH,
+  REWRITE_DATASET_ENC_PATH: process.env.REWRITE_DATASET_ENC_PATH,
+  REWRITE_DATASET_ENC_B64_DIR: process.env.REWRITE_DATASET_ENC_B64_DIR,
 };
 
 const port = Number(process.env.PORT) || 10000;

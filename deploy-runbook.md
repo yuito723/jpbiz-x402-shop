@@ -149,6 +149,17 @@ deploy-runbook.md の該当節を参照）。
   既定値で本番構成になるため、Render 側の追加設定は不要（render.yaml にも記載済み）。
 - ローカル検証: `node scripts/local-test-proofreading.mjs`（モック決済で ZIP バイト一致まで確認）。
 
+## 商品4（JP Business Rewrite Register v1）の追加（2026-12-01）
+
+- ルート: `GET /rewrite/sample`（無料5行）と `GET /rewrite/download`（$5.00、x402）。
+  商品1〜3のルートは不変。カタログ `GET /` と `/openapi.json` に4商品を掲載。
+- 暗号化は商品1〜3と同一方式・**同一の `DATASET_KEY`**。暗号文チャンクは
+  リポジトリの `data-rewrite/rewrite.enc.b64.NNN`（生成: `scripts/encrypt-rewrite-dataset.mjs`）。
+- 環境変数は `REWRITE_DATASET_ZIP_PATH` / `REWRITE_DATASET_ENC_PATH`（既定
+  `./rewrite.zip.enc`）/ `REWRITE_DATASET_ENC_B64_DIR`（既定 `./data-rewrite`）。
+  既定値で本番構成になるため、Render 側の追加設定は不要（render.yaml にも記載済み）。
+- ローカル検証: `node scripts/local-test-rewrite.mjs`（モック決済で ZIP バイト一致まで確認）。
+
 ## 障害時の切り分け
 
 - `/healthz` が返らない → Render のデプロイログ／サービスログを確認。

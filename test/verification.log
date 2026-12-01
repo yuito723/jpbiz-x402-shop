@@ -81,92 +81,8 @@ mock facilitator listening on 127.0.0.1:18761
 --- M1: data-email/ + data/ chunks + correct DATASET_KEY ---
 PASS  M1 GET /healthz -> 200
 PASS  M1 GET / -> 200
-FAIL  M1 catalog lists 2 products
-PASS  M1 catalog products are register + email — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1
-PASS  M1 catalog email endpoints
-PASS  M1 catalog email price $5.00 atomic
-PASS  M1 catalog top-level still product 1
-PASS  M1 openapi has /email/download with x-payment-info
-PASS  M1 openapi /email/download price 5.00
-PASS  M1 openapi still has /download with x-payment-info
-PASS  M1 openapi has /email/sample
-PASS  M1 GET /email/sample -> 200 with 5 rows
-PASS  M1 /email/sample rows carry full email schema
-PASS  M1 /email/sample ids are the listing selection — jpmail-000003,jpmail-000101,jpmail-000074,jpmail-000018,jpmail-000042
-PASS  M1 /email/sample dataset name
-PASS  M1 GET /sample unchanged (5 register rows)
-PASS  M1 GET /email/download unpaid -> 402 — status=402
-PASS  M1 402 has PAYMENT-REQUIRED header
-PASS  M1 accepts scheme/network/amount/asset/payTo
-PASS  M1 resource.url ends /email/download — http://127.0.0.1:18762/email/download
-PASS  M1 402 body JSON == header JSON
-PASS  M1 paid v2 /email/download -> 200 — status=200
-PASS  M1 email ZIP bytes identical to original — 4540021 vs 4540021
-PASS  M1 email download filename
-PASS  M1 paid v1 /email/download -> 200 + identical ZIP
-PASS  M1 paid v2 /download still delivers register ZIP byte-identical — 3212089 vs 3212089
-
---- M2: data-email/ chunks + WRONG DATASET_KEY ---
-PASS  M2 unpaid -> 402 still served
-PASS  M2 paid with wrong key -> 503 (no delivery) — status=503
-PASS  M2 response is not the ZIP
-
---- M3: data-email/ chunks present but DATASET_KEY unset ---
-PASS  M3 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
-
-1 PRODUCT-2 CHECK(S) FAILED
-
-mock facilitator listening on 127.0.0.1:18761
-
-=== Product 2: JP Business Email Register (encrypted mode) ===
-
---- M1: data-email/ + data/ chunks + correct DATASET_KEY ---
-PASS  M1 GET /healthz -> 200
-PASS  M1 GET / -> 200
-FAIL  M1 catalog lists 2 products
-PASS  M1 catalog products are register + email — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1
-PASS  M1 catalog email endpoints
-PASS  M1 catalog email price $5.00 atomic
-PASS  M1 catalog top-level still product 1
-PASS  M1 openapi has /email/download with x-payment-info
-PASS  M1 openapi /email/download price 5.00
-PASS  M1 openapi still has /download with x-payment-info
-PASS  M1 openapi has /email/sample
-PASS  M1 GET /email/sample -> 200 with 5 rows
-PASS  M1 /email/sample rows carry full email schema
-PASS  M1 /email/sample ids are the listing selection — jpmail-000003,jpmail-000101,jpmail-000074,jpmail-000018,jpmail-000042
-PASS  M1 /email/sample dataset name
-PASS  M1 GET /sample unchanged (5 register rows)
-PASS  M1 GET /email/download unpaid -> 402 — status=402
-PASS  M1 402 has PAYMENT-REQUIRED header
-PASS  M1 accepts scheme/network/amount/asset/payTo
-PASS  M1 resource.url ends /email/download — http://127.0.0.1:18762/email/download
-PASS  M1 402 body JSON == header JSON
-PASS  M1 paid v2 /email/download -> 200 — status=200
-PASS  M1 email ZIP bytes identical to original — 4540021 vs 4540021
-PASS  M1 email download filename
-PASS  M1 paid v1 /email/download -> 200 + identical ZIP
-PASS  M1 paid v2 /download still delivers register ZIP byte-identical — 3212089 vs 3212089
-
---- M2: data-email/ chunks + WRONG DATASET_KEY ---
-PASS  M2 unpaid -> 402 still served
-PASS  M2 paid with wrong key -> 503 (no delivery) — status=503
-PASS  M2 response is not the ZIP
-
---- M3: data-email/ chunks present but DATASET_KEY unset ---
-PASS  M3 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
-
-1 PRODUCT-2 CHECK(S) FAILED
-
-mock facilitator listening on 127.0.0.1:18761
-
-=== Product 2: JP Business Email Register (encrypted mode) ===
-
---- M1: data-email/ + data/ chunks + correct DATASET_KEY ---
-PASS  M1 GET /healthz -> 200
-PASS  M1 GET / -> 200
 PASS  M1 catalog lists products (register + email first)
-PASS  M1 catalog products are register + email — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1
+PASS  M1 catalog products are register + email — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1,jp-business-rewrite-register-v1
 PASS  M1 catalog email endpoints
 PASS  M1 catalog email price $5.00 atomic
 PASS  M1 catalog top-level still product 1
@@ -207,8 +123,8 @@ mock facilitator listening on 127.0.0.1:18771
 --- M1: data-proofreading/ + data-email/ + data/ chunks + correct DATASET_KEY ---
 PASS  M1 GET /healthz -> 200
 PASS  M1 GET / -> 200
-PASS  M1 catalog lists 3 products
-PASS  M1 catalog products are register + email + proofreading — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1
+PASS  M1 catalog lists 4 products
+PASS  M1 catalog products are register + email + proofreading + rewrite — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1,jp-business-rewrite-register-v1
 PASS  M1 catalog proofreading endpoints
 PASS  M1 catalog proofreading price $5.00 atomic
 PASS  M1 catalog proofreading product endpoints
@@ -245,3 +161,51 @@ PASS  M2 response is not the ZIP
 PASS  M3 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
 
 ALL PRODUCT-3 CHECKS PASSED
+
+mock facilitator listening on 127.0.0.1:18781
+
+=== Product 4: JP Business Rewrite Register (encrypted mode) ===
+
+--- M1: data-rewrite/ + data-proofreading/ + data-email/ + data/ chunks + correct DATASET_KEY ---
+PASS  M1 GET /healthz -> 200
+PASS  M1 GET / -> 200
+PASS  M1 catalog lists 4 products
+PASS  M1 catalog products are register + email + proofreading + rewrite — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1,jp-business-rewrite-register-v1
+PASS  M1 catalog rewrite endpoints
+PASS  M1 catalog rewrite price $5.00 atomic
+PASS  M1 catalog rewrite product endpoints
+PASS  M1 catalog top-level still product 1
+PASS  M1 openapi has /rewrite/download with x-payment-info
+PASS  M1 openapi /rewrite/download price 5.00
+PASS  M1 openapi /rewrite/download has empty requestBody schema
+PASS  M1 openapi still has /download, /email/download and /proofreading/download with x-payment-info
+PASS  M1 openapi has /rewrite/sample
+PASS  M1 GET /rewrite/sample -> 200 with 5 rows
+PASS  M1 /rewrite/sample rows carry full rewrite schema
+PASS  M1 /rewrite/sample ids are the listing selection — jprewrite-003636,jprewrite-001686,jprewrite-004420,jprewrite-007225,jprewrite-000912
+PASS  M1 /rewrite/sample dataset name
+PASS  M1 GET /proofreading/sample unchanged (5 proofreading rows)
+PASS  M1 GET /email/sample unchanged (5 email rows)
+PASS  M1 GET /sample unchanged (5 register rows)
+PASS  M1 GET /rewrite/download unpaid -> 402 — status=402
+PASS  M1 402 has PAYMENT-REQUIRED header
+PASS  M1 accepts scheme/network/amount/asset/payTo
+PASS  M1 resource.url ends /rewrite/download — http://127.0.0.1:18782/rewrite/download
+PASS  M1 402 body JSON == header JSON
+PASS  M1 paid v2 /rewrite/download -> 200 — status=200
+PASS  M1 rewrite ZIP bytes identical to original — 2398106 vs 2398106
+PASS  M1 rewrite download filename
+PASS  M1 paid v1 /rewrite/download -> 200 + identical ZIP
+PASS  M1 paid v2 /download still delivers register ZIP byte-identical — 3212089 vs 3212089
+PASS  M1 paid v2 /email/download still delivers email ZIP byte-identical — 4540021 vs 4540021
+PASS  M1 paid v2 /proofreading/download still delivers proofreading ZIP byte-identical — 3478392 vs 3478392
+
+--- M2: data-rewrite/ chunks + WRONG DATASET_KEY ---
+PASS  M2 unpaid -> 402 still served
+PASS  M2 paid with wrong key -> 503 (no delivery) — status=503
+PASS  M2 response is not the ZIP
+
+--- M3: data-rewrite/ chunks present but DATASET_KEY unset ---
+PASS  M3 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
+
+ALL PRODUCT-4 CHECKS PASSED

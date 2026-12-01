@@ -11,11 +11,13 @@
  *   GET /sample               free: 5 verbatim sample rows (product 1)
  *   GET /email/sample         free: 5 verbatim sample rows (product 2)
  *   GET /proofreading/sample  free: 5 verbatim sample rows (product 3)
+ *   GET /rewrite/sample       free: 5 verbatim sample rows (product 4)
  *   GET /openapi.json         free: OpenAPI doc with x-payment-info (x402scan reads this)
  *   GET /healthz              free: 200 liveness probe (Render health check)
  *   GET /download             paid: x402 (exact, USDC on Base) -> product 1 ZIP
  *   GET /email/download       paid: x402 (exact, USDC on Base) -> product 2 ZIP
  *   GET /proofreading/download paid: x402 (exact, USDC on Base) -> product 3 ZIP
+ *   GET /rewrite/download     paid: x402 (exact, USDC on Base) -> product 4 ZIP
  *
  * Protocol: x402 v2 on the wire (PAYMENT-REQUIRED / PAYMENT-SIGNATURE /
  * PAYMENT-RESPONSE headers, CAIP-2 network id), with x402 v1 payment payloads
@@ -45,7 +47,9 @@
  * EMAIL_DATASET_ENC_B64_DIR default ./data-email, chunks email.enc.b64.NNN)
  * and the SAME DATASET_KEY. Product 3 likewise (PROOFREADING_DATASET_*,
  * default ./proofreading.zip.enc / ./data-proofreading, chunks
- * proofreading.enc.b64.NNN), same key.
+ * proofreading.enc.b64.NNN), same key. Product 4 likewise
+ * (REWRITE_DATASET_*, default ./rewrite.zip.enc / ./data-rewrite, chunks
+ * rewrite.enc.b64.NNN), same key.
  * DATASET_KEY is base64 of 32 random bytes and must NEVER be committed.
  */
 
@@ -55,6 +59,7 @@ import { createDecipheriv, scryptSync } from "node:crypto";
 import sampleData from "./sample.js";
 import emailSampleData from "./sample-email.js";
 import proofreadingSampleData from "./sample-proofreading.js";
+import rewriteSampleData from "./sample-rewrite.js";
 
 // ---------------------------------------------------------------------------
 // Product / payment constants (single source of truth)
@@ -176,6 +181,47 @@ const PRODUCT_PROOFREADING = {
   contactEmail: "yuito723@muse.ai",
 };
 
+// ---------------------------------------------------------------------------
+// Product 4: JP Business Rewrite Register v1 (added 2026-12-01)
+// (Manufacturing track's "product 5"; the shop's fourth product.)
+// ---------------------------------------------------------------------------
+
+const SCHEMA_REWRITE = [
+  { column: "id", type: "string", description: "Unique row ID, e.g. jprewrite-000001" },
+  { column: "scene", type: "string (enum)", description: "Communicative scene: request / apology / reminder / thanks / proposal / report / scheduling / confirmation / refusal / greeting" },
+  { column: "domain", type: "string (enum)", description: "manufacturing / it_services / trading / retail / finance / real_estate / logistics / construction / hospitality / education" },
+  { column: "source_text", type: "string", description: "Casual Japanese sentence (internal-chat style, plain form, no keigo)" },
+  { column: "target_register", type: "string (enum)", description: "Politeness register of the rewrite: teineigo / sonkeigo_heavy / kenjougo_heavy / business_standard" },
+  { column: "rewritten_text", type: "string", description: "The same content rewritten in correct business keigo matching target_register" },
+  { column: "change_points", type: "list[object]", description: "{from, to, type} labeled edits; from is an exact substring of source_text, to an exact substring of rewritten_text; type in sonkeigo / kenjougo / teineigo / hyougen / gobi" },
+  { column: "ng_rewrite", type: "string or null", description: "Deliberately bad rewrite (double keigo / over-polite / mixed registers) on a subset of rows (33.9%); null when absent" },
+  { column: "ng_reason", type: "string or null", description: "Short explanation (Japanese) of what is wrong with ng_rewrite; null when ng_rewrite is absent" },
+  { column: "difficulty", type: "int (1-3)", description: "Complexity of the conditions (1 = simple, 3 = compound)" },
+  { column: "char_count_rewritten", type: "int", description: "Character count of rewritten_text" },
+];
+
+const PRODUCT_REWRITE = {
+  name: "JP Business Rewrite Register — Japanese Business Rewrite (Casual → Keigo) Dataset v1",
+  slug: "jp-business-rewrite-register-v1",
+  version: "v1",
+  rows: 10000,
+  license: "CC-BY-4.0",
+  attribution: "JP Business Rewrite Register v1",
+  format:
+    "ZIP containing jp_business_rewrite_v1_full_10000.parquet (primary), jp_business_rewrite_v1_full_10000.jsonl, and README_codebook.md",
+  zipFilename: "jp_business_rewrite_v1_full_10000.zip",
+  shortDescription:
+    "10,000 fully synthetic Japanese casual-to-keigo rewrite pairs with target register labels, verified change points and NG rewrite pairs (Parquet + JSONL, ZIP). CC-BY-4.0.",
+  description:
+    "A fully synthetic dataset of 10,000 Japanese rewrite pairs: casual, internal-chat-style sentences rewritten into correct business keigo (honorific Japanese), built for fine-tuning (SFT) and evaluating Japanese-language style-transfer and business-writing models. Each row pairs a casual source sentence with a faithful keigo rewrite that preserves the content, labeled with the target register and the individual change points (which span was changed into what, and the type of keigo applied). 33.9% of rows also include a deliberately bad rewrite — double keigo, over-politeness, mixed respectful/humble forms — with a labeled reason, ready to use for SFT, preference/DPO pairs, and register-error evaluation. 10 scenes (request, apology, reminder, thanks, proposal, report, scheduling, confirmation, refusal, greeting), 10 fictional domains (manufacturing, IT services, trading, retail, finance, real estate, logistics, construction, hospitality, education), 4 register labels (teineigo / sonkeigo_heavy / kenjougo_heavy / business_standard), difficulty graded 1-3. Change points are mechanically verified: every from is an exact substring of the source and every to an exact substring of the rewrite (23,025 change points, 0 fidelity failures). No real messages, no scraping, no personal data.",
+  synthetic: true,
+  syntheticMethod:
+    "Qwen2.5-14B-Instruct (4-bit quantized, Apache 2.0) batch generation from programmatic scenario seeds (scene x domain x register x difficulty), followed by rule-based validation: format checks, casual-form detection in source sentences, keigo/register dictionary matching on rewrites (register-marker agreement 100%, 10,000/10,000), sentence-count fidelity limits, change-point substring verification, banned-content filtering (no real company/person names, no email addresses, URLs or phone numbers), and exact + near-duplicate removal. Generation acceptance rate 44-53% depending on phase (rejected candidates were discarded, never relaxed into the dataset).",
+  syntheticSource:
+    "Fully fictional scenarios authored for this dataset. No real messages, no web scraping, no personal data.",
+  contactEmail: "yuito723@muse.ai",
+};
+
 /**
  * Per-product routing/storage descriptor. `price` references a PAYMENT_*
  * entry; all products are $5.00 today, but the amount is read per product
@@ -218,6 +264,18 @@ const PRODUCTS = {
     defaultEncDir: "./data-proofreading",
     chunkPattern: /^proofreading\.enc\.b64\.\d+$/,
   },
+  rewrite: {
+    product: PRODUCT_REWRITE,
+    schema: SCHEMA_REWRITE,
+    sampleData: rewriteSampleData,
+    samplePath: "/rewrite/sample",
+    downloadPath: "/rewrite/download",
+    priceKey: "PAYMENT_REWRITE",
+    envPrefix: "REWRITE_DATASET",
+    defaultEncPath: "./rewrite.zip.enc",
+    defaultEncDir: "./data-rewrite",
+    chunkPattern: /^rewrite\.enc\.b64\.\d+$/,
+  },
 };
 
 // Payment terms — x402 "exact" scheme, USDC on Base mainnet.
@@ -241,7 +299,10 @@ const PAYMENT_EMAIL = { ...PAYMENT };
 // Product 3 payment terms: identical to product 1 ($5.00 USDC on Base).
 const PAYMENT_PROOFREADING = { ...PAYMENT };
 
-const PAYMENTS = { PAYMENT, PAYMENT_EMAIL, PAYMENT_PROOFREADING };
+// Product 4 payment terms: identical to product 1 ($5.00 USDC on Base).
+const PAYMENT_REWRITE = { ...PAYMENT };
+
+const PAYMENTS = { PAYMENT, PAYMENT_EMAIL, PAYMENT_PROOFREADING, PAYMENT_REWRITE };
 
 /** Payment terms for one product descriptor. */
 function priceOf(desc) {
@@ -397,6 +458,7 @@ function catalog(request, cfg) {
       first,
       productEntry(request, cfg, PRODUCTS.email),
       productEntry(request, cfg, PRODUCTS.proofreading),
+      productEntry(request, cfg, PRODUCTS.rewrite),
     ],
     endpoints: {
       catalog: `${origin}/`,
@@ -406,6 +468,8 @@ function catalog(request, cfg) {
       email_download: `${origin}/email/download`,
       proofreading_sample: `${origin}/proofreading/sample`,
       proofreading_download: `${origin}/proofreading/download`,
+      rewrite_sample: `${origin}/rewrite/sample`,
+      rewrite_download: `${origin}/rewrite/download`,
       openapi: `${origin}/openapi.json`,
     },
     x402: {
@@ -463,9 +527,9 @@ function openApiDoc(request, cfg) {
       title: "JP Business Register x402 Shop — Japanese business datasets",
       version: PRODUCT.version,
       description:
-        "Three fully synthetic Japanese business datasets, $5.00 each via x402 (USDC on Base): JP Business Register v1 (customer-support dialogues) at GET /download, JP Business Email Register v1 (business emails) at GET /email/download, and JP Business Proofreading Register v1 (proofreading pairs with exact error spans) at GET /proofreading/download.",
+        "Four fully synthetic Japanese business datasets, $5.00 each via x402 (USDC on Base): JP Business Register v1 (customer-support dialogues) at GET /download, JP Business Email Register v1 (business emails) at GET /email/download, JP Business Proofreading Register v1 (proofreading pairs with exact error spans) at GET /proofreading/download, and JP Business Rewrite Register v1 (casual-to-keigo rewrite pairs) at GET /rewrite/download.",
       "x-guidance":
-        "This shop sells three datasets, each $5.00 USDC on Base via x402 (exact scheme). (1) JP Business Register v1: 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /sample, buy via GET /download. (2) JP Business Email Register v1: 10,000 fully synthetic Japanese business emails, subject + body (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /email/sample, buy via GET /email/download. (3) JP Business Proofreading Register v1: 10,000 fully synthetic Japanese business proofreading pairs (erroneous text -> corrected text) with character-exact error span annotations (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /proofreading/sample, buy via GET /proofreading/download. GET / returns the catalog for all products. The download endpoints take no input parameters and no request body: call one without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base, then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
+        "This shop sells four datasets, each $5.00 USDC on Base via x402 (exact scheme). (1) JP Business Register v1: 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /sample, buy via GET /download. (2) JP Business Email Register v1: 10,000 fully synthetic Japanese business emails, subject + body (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /email/sample, buy via GET /email/download. (3) JP Business Proofreading Register v1: 10,000 fully synthetic Japanese business proofreading pairs (erroneous text -> corrected text) with character-exact error span annotations (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /proofreading/sample, buy via GET /proofreading/download. (4) JP Business Rewrite Register v1: 10,000 fully synthetic Japanese casual-to-keigo rewrite pairs with target register labels and verified change points (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /rewrite/sample, buy via GET /rewrite/download. GET / returns the catalog for all products. The download endpoints take no input parameters and no request body: call one without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base, then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
       license: { name: PRODUCT.license },
       contact: { email: PRODUCT.contactEmail },
     },
@@ -502,6 +566,14 @@ function openApiDoc(request, cfg) {
         },
       },
       "/proofreading/download": downloadOperation(PRODUCTS.proofreading, "downloadProofreadingDataset"),
+      "/rewrite/sample": {
+        get: {
+          operationId: "getRewriteSample",
+          summary: "Free preview: 5 verbatim sample rows of JP Business Rewrite Register v1 (free)",
+          responses: { "200": { description: "Sample rows in the exact production schema" } },
+        },
+      },
+      "/rewrite/download": downloadOperation(PRODUCTS.rewrite, "downloadRewriteDataset"),
     },
   };
 }
@@ -802,7 +874,8 @@ export default {
       }
       case "/sample":
       case "/email/sample":
-      case "/proofreading/sample": {
+      case "/proofreading/sample":
+      case "/rewrite/sample": {
         const desc = Object.values(PRODUCTS).find((d) => d.samplePath === path);
         const body = {
           dataset: desc.product.name,
@@ -825,6 +898,8 @@ export default {
         return handleDownload(request, env, cfg, PRODUCTS.email);
       case "/proofreading/download":
         return handleDownload(request, env, cfg, PRODUCTS.proofreading);
+      case "/rewrite/download":
+        return handleDownload(request, env, cfg, PRODUCTS.rewrite);
       default:
         return jsonResponse(
           { error: "not_found", catalog: `${url.origin}/` },
