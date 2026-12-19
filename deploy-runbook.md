@@ -160,6 +160,21 @@ deploy-runbook.md の該当節を参照）。
   既定値で本番構成になるため、Render 側の追加設定は不要（render.yaml にも記載済み）。
 - ローカル検証: `node scripts/local-test-rewrite.mjs`（モック決済で ZIP バイト一致まで確認）。
 
+## 商品5（JP Meeting Summary Register v1）の追加（2026-12-19）
+
+- ルート: `GET /meeting/sample`（無料5行）と `GET /meeting/download`（$5.00、x402）。
+  商品1〜4のルートは不変。カタログ `GET /` と `/openapi.json` に5商品を掲載。
+  製造トラックの「商品4」（5,000行、2026-12-19に CU 回復で完成・検証 ALL GATES PASS）。
+- 暗号化は商品1〜4と同一方式・**同一の `DATASET_KEY`**。暗号文チャンクは
+  リポジトリの `data-meeting/meeting.enc.b64.NNN`（生成: `scripts/encrypt-meeting-dataset.mjs`）。
+- 環境変数は `MEETING_DATASET_ZIP_PATH` / `MEETING_DATASET_ENC_PATH`（既定
+  `./meeting.zip.enc`）/ `MEETING_DATASET_ENC_B64_DIR`（既定 `./data-meeting`）。
+  既定値で本番構成になるため、Render 側の追加設定は不要（render.yaml にも記載済み）。
+- ローカル検証: `node scripts/local-test-meeting.mjs`（モック決済で ZIP バイト一致まで確認、2026-12-19 全項目PASS）。
+- 注意: 追加時点（2026-12-19）は Render 無料枠枯渇で両ショップ停止中。コードは push 済みで、
+  2027-01-01 の自動再開時にデプロイして本番確認し、x402scan（registered: 5）と 402 Index へ登録する
+  （再開確認ジョブ render-reopen-check-2027-01-01 に手順を組み込み済み）。
+
 ## 障害時の切り分け
 
 - `/healthz` が返らない → Render のデプロイログ／サービスログを確認。

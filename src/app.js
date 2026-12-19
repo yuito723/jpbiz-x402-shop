@@ -12,12 +12,14 @@
  *   GET /email/sample         free: 5 verbatim sample rows (product 2)
  *   GET /proofreading/sample  free: 5 verbatim sample rows (product 3)
  *   GET /rewrite/sample       free: 5 verbatim sample rows (product 4)
+ *   GET /meeting/sample       free: 5 verbatim sample rows (product 5)
  *   GET /openapi.json         free: OpenAPI doc with x-payment-info (x402scan reads this)
  *   GET /healthz              free: 200 liveness probe (Render health check)
  *   GET /download             paid: x402 (exact, USDC on Base) -> product 1 ZIP
  *   GET /email/download       paid: x402 (exact, USDC on Base) -> product 2 ZIP
  *   GET /proofreading/download paid: x402 (exact, USDC on Base) -> product 3 ZIP
  *   GET /rewrite/download     paid: x402 (exact, USDC on Base) -> product 4 ZIP
+ *   GET /meeting/download     paid: x402 (exact, USDC on Base) -> product 5 ZIP
  *
  * Protocol: x402 v2 on the wire (PAYMENT-REQUIRED / PAYMENT-SIGNATURE /
  * PAYMENT-RESPONSE headers, CAIP-2 network id), with x402 v1 payment payloads
@@ -49,7 +51,9 @@
  * default ./proofreading.zip.enc / ./data-proofreading, chunks
  * proofreading.enc.b64.NNN), same key. Product 4 likewise
  * (REWRITE_DATASET_*, default ./rewrite.zip.enc / ./data-rewrite, chunks
- * rewrite.enc.b64.NNN), same key.
+ * rewrite.enc.b64.NNN), same key. Product 5 likewise
+ * (MEETING_DATASET_*, default ./meeting.zip.enc / ./data-meeting, chunks
+ * meeting.enc.b64.NNN), same key.
  * DATASET_KEY is base64 of 32 random bytes and must NEVER be committed.
  */
 
@@ -60,6 +64,7 @@ import sampleData from "./sample.js";
 import emailSampleData from "./sample-email.js";
 import proofreadingSampleData from "./sample-proofreading.js";
 import rewriteSampleData from "./sample-rewrite.js";
+import meetingSampleData from "./sample-meeting.js";
 
 // ---------------------------------------------------------------------------
 // Product / payment constants (single source of truth)
@@ -222,6 +227,47 @@ const PRODUCT_REWRITE = {
   contactEmail: "yuito723@muse.ai",
 };
 
+// ---------------------------------------------------------------------------
+// Product 5: JP Meeting Summary Register v1 (added 2026-12-19)
+// (Manufacturing track's "product 4"; the shop's fifth product.)
+// ---------------------------------------------------------------------------
+
+const SCHEMA_MEETING = [
+  { column: "id", type: "string", description: "Unique row ID, e.g. jpmeet-000001" },
+  { column: "meeting_type", type: "string (enum)", description: "regular_progress / sales / planning / development / hr / executive / customer / kickoff" },
+  { column: "domain", type: "string (enum)", description: "manufacturing / it_services / trading / retail / finance / real_estate / logistics / construction / hospitality / education" },
+  { column: "participants", type: "list[object]", description: "{name, role} — meeting participants (invented common Japanese names)" },
+  { column: "agenda", type: "string", description: "One-sentence agenda (Japanese)" },
+  { column: "transcript", type: "list[object]", description: "{speaker, text} — utterance log in colloquial spoken Japanese (14-26 turns, mean 19.2); speaker is always a participant name" },
+  { column: "summary", type: "string", description: "Meeting-minutes summary in written style (Japanese), 250-475 chars (mean 286.9; 99.86% within 250-450)" },
+  { column: "decisions", type: "list[string]", description: "Decisions made in the meeting; every number in them appears in the transcript (mechanically verified)" },
+  { column: "action_items", type: "list[object]", description: "{task, owner, due} — follow-up tasks; owner is always one of the participants" },
+  { column: "difficulty", type: "int (1-3)", description: "Complexity of conditions (participants / topics / items)" },
+  { column: "char_count_transcript", type: "int", description: "Sum of character counts of all utterance texts" },
+];
+
+const PRODUCT_MEETING = {
+  name: "JP Meeting Summary Register — Japanese Meeting Minutes (Transcript → Summary) Dataset v1",
+  slug: "jp-meeting-summary-register-v1",
+  version: "v1",
+  rows: 5000,
+  license: "CC-BY-4.0",
+  attribution: "JP Meeting Summary Register v1",
+  format:
+    "ZIP containing jp_meeting_summary_v1_full_5000.parquet (primary), jp_meeting_summary_v1_full_5000.jsonl, and README_codebook.md",
+  zipFilename: "jp_meeting_summary_v1_full_5000.zip",
+  shortDescription:
+    "5,000 fully synthetic Japanese meeting-minutes pairs: multi-speaker transcript -> summary + decisions + action items, mechanically consistency-checked (Parquet + JSONL, ZIP). CC-BY-4.0.",
+  description:
+    "A fully synthetic dataset of 5,000 Japanese meeting-minutes pairs: a multi-speaker meeting transcript in colloquial spoken Japanese, paired with its minutes — a written-style summary, the decisions made, and the action items with owners and due dates. Built for fine-tuning (SFT) and evaluating Japanese meeting-summarization and minutes-generation models. Real meeting data cannot be supplied for training (privacy), so every row is fictional and mechanically consistency-checked: every number appearing in decisions and action_items is verified to appear in the transcript (measured 4,382/4,382 decision numbers and 790/790 action numbers, 100%), every action-item owner is one of the participants (0 violations), and no participant is silent. 8 meeting types (regular_progress, sales, planning, development, hr, executive, customer, kickoff), 10 fictional domains (manufacturing, IT services, trading, retail, finance, real estate, logistics, construction, hospitality, education), transcripts of 14-26 utterances (mean 19.2), summaries of 250-475 chars (mean 286.9), difficulty graded 1-3. No real meetings, no recordings, no personal data.",
+  synthetic: true,
+  syntheticMethod:
+    "Qwen2.5-14B-Instruct (4-bit quantized, Apache 2.0) batch generation on Google Colab from programmatic scenario seeds (meeting_type x domain x difficulty), followed by rule-based validation: JSON format and column checks, speaker/participant consistency (every speaker is a participant, no silent participants, action-item owners drawn from participants), summary-length gates (250-450 chars; out-of-range candidates discarded and regenerated), numeric-fidelity checks (every number in decisions/action_items must appear in the transcript), banned-content filtering (no real company/service/person names), and exact + near-duplicate removal. Generation acceptance rate 34.5% in the main run (4,971 accepted / 14,400 attempts; the final 29 rows were topped up under the same gates). Final validation: ALL GATES PASS (2026-12-19).",
+  syntheticSource:
+    "Fully fictional scenarios authored for this dataset. No real meetings, no recordings, no web scraping, no personal data.",
+  contactEmail: "yuito723@muse.ai",
+};
+
 /**
  * Per-product routing/storage descriptor. `price` references a PAYMENT_*
  * entry; all products are $5.00 today, but the amount is read per product
@@ -276,6 +322,18 @@ const PRODUCTS = {
     defaultEncDir: "./data-rewrite",
     chunkPattern: /^rewrite\.enc\.b64\.\d+$/,
   },
+  meeting: {
+    product: PRODUCT_MEETING,
+    schema: SCHEMA_MEETING,
+    sampleData: meetingSampleData,
+    samplePath: "/meeting/sample",
+    downloadPath: "/meeting/download",
+    priceKey: "PAYMENT_MEETING",
+    envPrefix: "MEETING_DATASET",
+    defaultEncPath: "./meeting.zip.enc",
+    defaultEncDir: "./data-meeting",
+    chunkPattern: /^meeting\.enc\.b64\.\d+$/,
+  },
 };
 
 // Payment terms — x402 "exact" scheme, USDC on Base mainnet.
@@ -302,7 +360,10 @@ const PAYMENT_PROOFREADING = { ...PAYMENT };
 // Product 4 payment terms: identical to product 1 ($5.00 USDC on Base).
 const PAYMENT_REWRITE = { ...PAYMENT };
 
-const PAYMENTS = { PAYMENT, PAYMENT_EMAIL, PAYMENT_PROOFREADING, PAYMENT_REWRITE };
+// Product 5 payment terms: identical to product 1 ($5.00 USDC on Base).
+const PAYMENT_MEETING = { ...PAYMENT };
+
+const PAYMENTS = { PAYMENT, PAYMENT_EMAIL, PAYMENT_PROOFREADING, PAYMENT_REWRITE, PAYMENT_MEETING };
 
 /** Payment terms for one product descriptor. */
 function priceOf(desc) {
@@ -459,6 +520,7 @@ function catalog(request, cfg) {
       productEntry(request, cfg, PRODUCTS.email),
       productEntry(request, cfg, PRODUCTS.proofreading),
       productEntry(request, cfg, PRODUCTS.rewrite),
+      productEntry(request, cfg, PRODUCTS.meeting),
     ],
     endpoints: {
       catalog: `${origin}/`,
@@ -470,6 +532,8 @@ function catalog(request, cfg) {
       proofreading_download: `${origin}/proofreading/download`,
       rewrite_sample: `${origin}/rewrite/sample`,
       rewrite_download: `${origin}/rewrite/download`,
+      meeting_sample: `${origin}/meeting/sample`,
+      meeting_download: `${origin}/meeting/download`,
       openapi: `${origin}/openapi.json`,
     },
     x402: {
@@ -527,9 +591,9 @@ function openApiDoc(request, cfg) {
       title: "JP Business Register x402 Shop — Japanese business datasets",
       version: PRODUCT.version,
       description:
-        "Four fully synthetic Japanese business datasets, $5.00 each via x402 (USDC on Base): JP Business Register v1 (customer-support dialogues) at GET /download, JP Business Email Register v1 (business emails) at GET /email/download, JP Business Proofreading Register v1 (proofreading pairs with exact error spans) at GET /proofreading/download, and JP Business Rewrite Register v1 (casual-to-keigo rewrite pairs) at GET /rewrite/download.",
+        "Five fully synthetic Japanese business datasets, $5.00 each via x402 (USDC on Base): JP Business Register v1 (customer-support dialogues) at GET /download, JP Business Email Register v1 (business emails) at GET /email/download, JP Business Proofreading Register v1 (proofreading pairs with exact error spans) at GET /proofreading/download, JP Business Rewrite Register v1 (casual-to-keigo rewrite pairs) at GET /rewrite/download, and JP Meeting Summary Register v1 (meeting transcript to minutes pairs) at GET /meeting/download.",
       "x-guidance":
-        "This shop sells four datasets, each $5.00 USDC on Base via x402 (exact scheme). (1) JP Business Register v1: 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /sample, buy via GET /download. (2) JP Business Email Register v1: 10,000 fully synthetic Japanese business emails, subject + body (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /email/sample, buy via GET /email/download. (3) JP Business Proofreading Register v1: 10,000 fully synthetic Japanese business proofreading pairs (erroneous text -> corrected text) with character-exact error span annotations (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /proofreading/sample, buy via GET /proofreading/download. (4) JP Business Rewrite Register v1: 10,000 fully synthetic Japanese casual-to-keigo rewrite pairs with target register labels and verified change points (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /rewrite/sample, buy via GET /rewrite/download. GET / returns the catalog for all products. The download endpoints take no input parameters and no request body: call one without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base, then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
+        "This shop sells five datasets, each $5.00 USDC on Base via x402 (exact scheme). (1) JP Business Register v1: 10,000 fully synthetic Japanese customer-support dialogues (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /sample, buy via GET /download. (2) JP Business Email Register v1: 10,000 fully synthetic Japanese business emails, subject + body (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /email/sample, buy via GET /email/download. (3) JP Business Proofreading Register v1: 10,000 fully synthetic Japanese business proofreading pairs (erroneous text -> corrected text) with character-exact error span annotations (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /proofreading/sample, buy via GET /proofreading/download. (4) JP Business Rewrite Register v1: 10,000 fully synthetic Japanese casual-to-keigo rewrite pairs with target register labels and verified change points (Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /rewrite/sample, buy via GET /rewrite/download. (5) JP Meeting Summary Register v1: 5,000 fully synthetic Japanese meeting-minutes pairs (multi-speaker transcript -> summary + decisions + action items, mechanically consistency-checked; Parquet + JSONL in a ZIP, CC-BY-4.0); preview with GET /meeting/sample, buy via GET /meeting/download. GET / returns the catalog for all products. The download endpoints take no input parameters and no request body: call one without payment to receive the x402 (HTTP 402) payment requirements, pay $5.00 USDC on Base, then retry the same GET with the PAYMENT-SIGNATURE header — on successful settlement the full dataset ZIP is returned.",
       license: { name: PRODUCT.license },
       contact: { email: PRODUCT.contactEmail },
     },
@@ -574,6 +638,14 @@ function openApiDoc(request, cfg) {
         },
       },
       "/rewrite/download": downloadOperation(PRODUCTS.rewrite, "downloadRewriteDataset"),
+      "/meeting/sample": {
+        get: {
+          operationId: "getMeetingSample",
+          summary: "Free preview: 5 verbatim sample rows of JP Meeting Summary Register v1 (free)",
+          responses: { "200": { description: "Sample rows in the exact production schema" } },
+        },
+      },
+      "/meeting/download": downloadOperation(PRODUCTS.meeting, "downloadMeetingDataset"),
     },
   };
 }
@@ -875,7 +947,8 @@ export default {
       case "/sample":
       case "/email/sample":
       case "/proofreading/sample":
-      case "/rewrite/sample": {
+      case "/rewrite/sample":
+      case "/meeting/sample": {
         const desc = Object.values(PRODUCTS).find((d) => d.samplePath === path);
         const body = {
           dataset: desc.product.name,
@@ -900,6 +973,8 @@ export default {
         return handleDownload(request, env, cfg, PRODUCTS.proofreading);
       case "/rewrite/download":
         return handleDownload(request, env, cfg, PRODUCTS.rewrite);
+      case "/meeting/download":
+        return handleDownload(request, env, cfg, PRODUCTS.meeting);
       default:
         return jsonResponse(
           { error: "not_found", catalog: `${url.origin}/` },

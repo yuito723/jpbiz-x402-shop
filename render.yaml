@@ -1,4 +1,4 @@
-# JP Business Register x402 shop on Render (four products: /download, /email/download, /proofreading/download and /rewrite/download)
+# JP Business Register x402 shop on Render (five products: /download, /email/download, /proofreading/download, /rewrite/download and /meeting/download)
 # Setup steps: see deploy-runbook.md in this repository.
 #
 # NOTE: render.yaml covers the service definition only. The dataset ZIP is
@@ -63,3 +63,10 @@ services:
         value: ./rewrite.zip.enc
       - key: REWRITE_DATASET_ENC_B64_DIR
         value: ./data-rewrite
+      # Product 5 (JP Meeting Summary Register v1): encrypted the same
+      # way with the SAME DATASET_KEY; ciphertext chunks live in
+      # ./data-meeting.
+      - key: MEETING_DATASET_ENC_PATH
+        value: ./meeting.zip.enc
+      - key: MEETING_DATASET_ENC_B64_DIR
+        value: ./data-meeting

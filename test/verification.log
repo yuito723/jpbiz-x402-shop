@@ -209,3 +209,103 @@ PASS  M2 response is not the ZIP
 PASS  M3 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
 
 ALL PRODUCT-4 CHECKS PASSED
+
+mock facilitator listening on 127.0.0.1:18791
+
+=== Product 5: JP Meeting Summary Register (encrypted mode) ===
+
+--- M1: data-meeting/ + data-rewrite/ + data-proofreading/ + data-email/ + data/ chunks + correct DATASET_KEY ---
+PASS  M1 GET /healthz -> 200
+PASS  M1 GET / -> 200
+PASS  M1 catalog lists 5 products
+PASS  M1 catalog products are register + email + proofreading + rewrite + meeting — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1,jp-business-rewrite-register-v1,jp-meeting-summary-register-v1
+PASS  M1 catalog meeting endpoints
+PASS  M1 catalog meeting price $5.00 atomic
+PASS  M1 catalog meeting product endpoints
+PASS  M1 catalog top-level still product 1
+PASS  M1 openapi has /meeting/download with x-payment-info
+PASS  M1 openapi /meeting/download price 5.00
+PASS  M1 openapi /meeting/download has empty requestBody schema
+PASS  M1 openapi still has /download, /email/download, /proofreading/download and /rewrite/download with x-payment-info
+PASS  M1 openapi has /meeting/sample
+FAIL  M1 GET /meeting/sample -> 200 with 5 rows
+FAIL  M1 /meeting/sample rows carry full meeting schema
+FAIL  M1 /meeting/sample ids are the listing selection
+FAIL  M1 /meeting/sample dataset name
+PASS  M1 GET /rewrite/sample unchanged (5 rewrite rows)
+PASS  M1 GET /proofreading/sample unchanged (5 proofreading rows)
+PASS  M1 GET /email/sample unchanged (5 email rows)
+PASS  M1 GET /sample unchanged (5 register rows)
+FAIL  M1 GET /meeting/download unpaid -> 402 — status=404
+FAIL  M1 402 has PAYMENT-REQUIRED header
+FAIL  M1 accepts scheme/network/amount/asset/payTo
+FAIL  M1 resource.url ends /meeting/download
+FAIL  M1 402 body JSON == header JSON
+FAIL  M1 paid v2 /meeting/download -> 200 — status=404
+FAIL  M1 meeting ZIP bytes identical to original — 66 vs 11980446
+FAIL  M1 meeting download filename
+FAIL  M1 paid v1 /meeting/download -> 200 + identical ZIP
+PASS  M1 paid v2 /download still delivers register ZIP byte-identical — 3212089 vs 3212089
+PASS  M1 paid v2 /email/download still delivers email ZIP byte-identical — 4540021 vs 4540021
+PASS  M1 paid v2 /proofreading/download still delivers proofreading ZIP byte-identical — 3478392 vs 3478392
+PASS  M1 paid v2 /rewrite/download still delivers rewrite ZIP byte-identical — 2398106 vs 2398106
+
+--- M2: data-meeting/ chunks + WRONG DATASET_KEY ---
+FAIL  M2 unpaid -> 402 still served
+FAIL  M2 paid with wrong key -> 503 (no delivery) — status=404
+PASS  M2 response is not the ZIP
+
+--- M3: data-meeting/ chunks present but DATASET_KEY unset ---
+FAIL  M3 paid without key -> 503 dataset_not_configured — status=404 error=not_found
+
+16 PRODUCT-5 CHECK(S) FAILED
+
+mock facilitator listening on 127.0.0.1:18791
+
+=== Product 5: JP Meeting Summary Register (encrypted mode) ===
+
+--- M1: data-meeting/ + data-rewrite/ + data-proofreading/ + data-email/ + data/ chunks + correct DATASET_KEY ---
+PASS  M1 GET /healthz -> 200
+PASS  M1 GET / -> 200
+PASS  M1 catalog lists 5 products
+PASS  M1 catalog products are register + email + proofreading + rewrite + meeting — jp-business-register-v1,jp-business-email-register-v1,jp-business-proofreading-register-v1,jp-business-rewrite-register-v1,jp-meeting-summary-register-v1
+PASS  M1 catalog meeting endpoints
+PASS  M1 catalog meeting price $5.00 atomic
+PASS  M1 catalog meeting product endpoints
+PASS  M1 catalog top-level still product 1
+PASS  M1 openapi has /meeting/download with x-payment-info
+PASS  M1 openapi /meeting/download price 5.00
+PASS  M1 openapi /meeting/download has empty requestBody schema
+PASS  M1 openapi still has /download, /email/download, /proofreading/download and /rewrite/download with x-payment-info
+PASS  M1 openapi has /meeting/sample
+PASS  M1 GET /meeting/sample -> 200 with 5 rows
+PASS  M1 /meeting/sample rows carry full meeting schema
+PASS  M1 /meeting/sample ids are the listing selection — jpmeet-000024,jpmeet-000176,jpmeet-000278,jpmeet-000960,jpmeet-001367
+PASS  M1 /meeting/sample dataset name
+PASS  M1 GET /rewrite/sample unchanged (5 rewrite rows)
+PASS  M1 GET /proofreading/sample unchanged (5 proofreading rows)
+PASS  M1 GET /email/sample unchanged (5 email rows)
+PASS  M1 GET /sample unchanged (5 register rows)
+PASS  M1 GET /meeting/download unpaid -> 402 — status=402
+PASS  M1 402 has PAYMENT-REQUIRED header
+PASS  M1 accepts scheme/network/amount/asset/payTo
+PASS  M1 resource.url ends /meeting/download — http://127.0.0.1:18792/meeting/download
+PASS  M1 402 body JSON == header JSON
+PASS  M1 paid v2 /meeting/download -> 200 — status=200
+PASS  M1 meeting ZIP bytes identical to original — 11980446 vs 11980446
+PASS  M1 meeting download filename
+PASS  M1 paid v1 /meeting/download -> 200 + identical ZIP
+PASS  M1 paid v2 /download still delivers register ZIP byte-identical — 3212089 vs 3212089
+PASS  M1 paid v2 /email/download still delivers email ZIP byte-identical — 4540021 vs 4540021
+PASS  M1 paid v2 /proofreading/download still delivers proofreading ZIP byte-identical — 3478392 vs 3478392
+PASS  M1 paid v2 /rewrite/download still delivers rewrite ZIP byte-identical — 2398106 vs 2398106
+
+--- M2: data-meeting/ chunks + WRONG DATASET_KEY ---
+PASS  M2 unpaid -> 402 still served
+PASS  M2 paid with wrong key -> 503 (no delivery) — status=503
+PASS  M2 response is not the ZIP
+
+--- M3: data-meeting/ chunks present but DATASET_KEY unset ---
+PASS  M3 paid without key -> 503 dataset_not_configured — status=503 error=dataset_not_configured
+
+ALL PRODUCT-5 CHECKS PASSED
